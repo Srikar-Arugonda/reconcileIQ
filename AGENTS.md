@@ -1,30 +1,49 @@
-# Repository Guidelines
 
-## Project Structure
+# Development Guidelines
 
-The root `README.md` is the repository's only tracked file at the initial commit. ReconcileIQ has yet to establish locations for application code, tests, or assets. When introducing a component, document its purpose and directory in the README so contributors can find the implementation and its tests.
+## Project
 
-## Build, Test, and Development
+ReconcileIQ is a financial reconciliation application for
+small businesses.
 
-Run commands from the repository root unless a component documents a different working directory. For documentation changes, run `git diff --check` to catch whitespace errors in unstaged tracked changes. Use `git diff --cached --check` for staged changes, including new files. The repository has yet to define build, lint, test, or local startup commands. If a change introduces tooling, document the prerequisites and exact commands in the README.
+## Development Workflow
 
-## General rules
-- Always read files in /specs before implementing
-- Code should be simple and readable
-- Avoid overengineering
+This project follows Spec-Driven Development.
 
-## Required Workflow
-1. Read the specs in the /specs directory
-2. Generate tasks.md if it does not exist
-3. Implement based on the tasks
-4. Create automated tests
-5. Ensure all acceptance criteria pass
+- Read the relevant files in specs/ before implementing.
+- Treat approved specifications as the source of truth.
+- Identify ambiguities and contradictions before coding.
+- Do not introduce features outside the approved scope.
+- Do not silently modify requirements during implementation.
+- Propose specification changes for review when necessary.
+- Implement only the feature or task currently requested.
+- Do not start subsequent features automatically.
 
+## Engineering Guidelines
 
-## Coding Style and Testing
+- Prefer simple and maintainable solutions.
+- Avoid unnecessary abstractions and infrastructure.
+- Keep business logic separate from API and UI logic.
+- Represent monetary amounts using integer minor units.
+- Enforce financial integrity constraints at the database level.
+- Keep matching decisions deterministic and explainable.
+- Preserve user-approved reconciliation decisions.
 
-Use Markdown headings and backticks for commands, paths, and identifiers in documentation. For new code, follow the chosen language's formatting conventions and keep names descriptive. Once a formatter or linter is configured, use it for files in its scope. When adding executable code, cover the behavior introduced by the change and document how to run the tests. Establish file naming and coverage conventions when the test framework is introduced.
+## Testing
 
-## Commits and Pull Requests
+- Add tests for business logic and important edge cases.
+- Run relevant tests after each implementation task.
+- Do not modify tests simply to make failing code pass.
+- Report failing tests and known limitations honestly.
 
-The history starts with `Initial Commit`. Use short, descriptive commit subjects. In pull requests, describe what changed and why, list the checks you ran, and link the relevant issue when one exists. Include screenshots when the change affects a visible interface.
+## Reporting
+
+After implementing a task, summarize:
+
+1. Requirements implemented.
+2. Files changed.
+3. Important design decisions.
+4. Tests executed and results.
+5. Known limitations or unresolved issues.
+
+Wait for review before proceeding to another feature.
