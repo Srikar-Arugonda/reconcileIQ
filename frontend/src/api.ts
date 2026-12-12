@@ -57,6 +57,7 @@ type Matches = Revision & {
   results: {
     transaction_id: string
     classification: Classification
+    classification_reason: string
     suggested_invoice_id: string | null
   }[]
   suggestions: Candidate[]

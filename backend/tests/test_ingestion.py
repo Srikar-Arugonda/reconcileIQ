@@ -183,3 +183,149 @@ def test_partial_write_rolls_back_all_rows(client, path):
     assert result["error"]["code"] == "WRITE_FAILED"
     assert query(path, "SELECT * FROM payments") == []
     assert query(path, "SELECT outcome, imported_rows FROM imports") == [("failed", 0)]
+
+
+def test_quote_errors_preserve_later_diagnostics_and_rollback(client, path):
+    csv = ('transaction_id,transaction_date,amount,description\r\n'
+           'P1,2026-05-01,1,"ordinary, ""quoted""\r\ntext"\r\n'
+           'P2,2026-05-01,2,bad"quote\r\n'
+           'P3,2026-05-01,3,"a"x\r\n'
+           'P4,2026-02-30,-5,bad\r\n')
+    result = upload(client, csv, status=422)
+    assert [(e["row"], e["code"]) for e in result["error"]["details"]] == [
+        (4, "INVALID_CSV"), (5, "INVALID_CSV"), (6, "INVALID_DATE"), (6, "INVALID_AMOUNT")]
+    assert result["counts"] == dict(total=4, valid=1, duplicate=0, invalid=3, conflict=0, imported=0)
+    assert query(path, "SELECT * FROM payments") == []
+    assert query(path, "SELECT new_state FROM audit_events") == [("rejected",)]
+
+
+def test_escaped_quotes_and_multiline_field(client, path):
+    csv = ('description,transaction_id,transaction_date,amount\n'
+           '"a ""quoted"",\nline","P""1",2026-01-01,1')
+    assert upload(client, csv)["counts"]["imported"] == 1
+    assert query(path, "SELECT transaction_id, description FROM payments") == [
+        ('P"1', 'a "quoted",\nline')]
+
+
+def test_csv_limits_are_inclusive_and_audited(client, path):
+    from app.csv_validation import MAX_FIELD_CHARS, MAX_UPLOAD_BYTES
+
+    csv = 'transaction_id,transaction_date,amount,description\nP,2026-01-01,1,'
+    boundary = csv + '₹' * MAX_FIELD_CHARS
+    assert upload(client, boundary)["counts"]["imported"] == 1
+    field = upload(client, boundary + 'x\nQ,2026-01-01,0,x', status=422)
+    assert [e["code"] for e in field["error"]["details"]] == ["FIELD_TOO_LONG", "INVALID_AMOUNT"]
+    row = 'Q,2026-01-01,1,' + 'x' * (1024 * 1024 - 100)
+    content = csv.splitlines()[0] + '\n' + (row + '\n') * 10
+    content += ' ' * (MAX_UPLOAD_BYTES - len(content))
+    assert upload(client, content)["counts"]["imported"] == 1
+    large = upload(client, content + 'x', status=422)
+    assert large["error"]["details"][0]["code"] == "FILE_TOO_LARGE"
+    assert large["counts"]["imported"] == 0
+    assert query(path, "SELECT new_state FROM audit_events ORDER BY event_id") == [
+        ("accepted",), ("rejected",), ("accepted",), ("rejected",)]
+
+
+@pytest.mark.parametrize("release_lock", [True, False])
+def test_locked_import_retries_only_audit(path, monkeypatch, release_lock):
+    from sqlalchemy import event
+
+    from app.database import create_database
+
+    engine = create_database(path)
+    monkeypatch.setattr("app.main.create_database", lambda _: engine)
+    with TestClient(create_app(path)) as api, closing(sqlite3.connect(path, check_same_thread=False)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+
+        @event.listens_for(engine, "checkout")
+        def short_timeout(connection, *_):
+            connection.execute("PRAGMA busy_timeout = 10")
+
+        @event.listens_for(engine, "handle_error")
+        def release_after_contention(context):
+            if release_lock and context.statement == "BEGIN IMMEDIATE":
+                writer.rollback()
+
+        result = upload(api, PAYMENT, status=503 if release_lock else 500)
+        assert query(path, "SELECT * FROM payments") == []
+        if release_lock:
+            assert result["error"]["code"] == "DATABASE_BUSY"
+            assert result["counts"]["imported"] == 0
+            assert query(path, "SELECT new_state FROM audit_events") == [("failed",)]
+        else:
+            assert result["error"]["code"] == "AUDIT_FAILED"
+            assert query(path, "SELECT * FROM imports") == []
+            assert query(path, "SELECT * FROM audit_events") == []
+
+
+@pytest.mark.parametrize("endpoint", ["settlements", "rejections", "reconciliations", "imports"])
+def test_malformed_body_uses_error_envelope(client, endpoint):
+    media = "multipart/form-data" if endpoint == "imports" else "application/json"
+    response = client.post(f"/api/v1/{endpoint}", content="{", headers={"Content-Type": media})
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "MALFORMED_REQUEST"
+    assert error["details"] == []
+    assert error["message"]
+
+
+def test_structural_errors_preserve_readable_fields_and_count_rows_once(client, path):
+    csv = ('transaction_id,transaction_date,amount,description\n'
+           'GOOD,2026-01-01,1,test\n'
+           'BAD,2026-02-30,-5,bad"quote\n'
+           'D2,2026-02-30,-6,error,extra\n'
+           'D3,2026-02-30,-7,"bad"x\n'
+           'D4,2026-02-30,-8,with\x00null\n'
+           'D5,2026-02-30,-9\n')
+    result = upload(client, csv, status=422)
+    assert result["counts"] == dict(total=6, valid=1, duplicate=0, invalid=5, conflict=0, imported=0)
+    errors = result["error"]["details"]
+    for line, key in enumerate(["BAD", "D2", "D3", "D4", "D5"], 3):
+        affected = [e for e in errors if e["row"] == line]
+        assert [e["code"] for e in affected] == ["INVALID_CSV", "INVALID_DATE", "INVALID_AMOUNT"]
+        assert all(e["identifier"] == key for e in affected)
+    assert query(path, "SELECT * FROM payments") == []
+    assert query(path, "SELECT new_state FROM audit_events") == [("rejected",)]
+
+
+def test_bad_fields_reordered_headers_and_multiline_recovery(client, path):
+    csv = ('description,payer_name,amount,transaction_id,transaction_date\r\n'
+           '"bad"suffix,"two\r\nlines",-1,001,2025-02-29\r\n'
+           'wrong"quote,"bad"x,-2,002,2025-01-01\r\n'
+           'ok,ok,0,003,2025-01-01\r\n'
+           'ok,ok,1,004,2025-01-01')
+    result = upload(client, csv, status=422)
+    assert [(e["row"], e["identifier"], e["field"]) for e in result["error"]["details"]] == [
+        (2, "001", "description"), (2, "001", "transaction_date"), (2, "001", "amount"),
+        (4, "002", "description"), (4, "002", "payer_name"), (4, "002", "amount"),
+        (5, "003", "amount"),
+    ]
+    assert result["counts"] == dict(total=4, valid=1, duplicate=0, invalid=3, conflict=0, imported=0)
+    assert query(path, "SELECT * FROM payments") == []
+
+
+def test_unterminated_quote_keeps_prefix_diagnostics_without_guessing_rows(client):
+    csv = ('transaction_id,transaction_date,amount,description\n'
+           'A,2026-02-30,-1,"unfinished\nB,2026-01-01,-2,part of description')
+    result = upload(client, csv, status=422)
+    assert result["counts"]["total"] is None
+    assert result["counts"]["imported"] == 0
+    assert [(e["row"], e["identifier"], e["code"]) for e in result["error"]["details"]] == [
+        (2, "A", "INVALID_CSV"), (2, "A", "INVALID_DATE"), (2, "A", "INVALID_AMOUNT")]
+
+
+def test_unusable_headers_do_not_hide_unambiguous_fields(client):
+    csv = 'transaction_id,amount,amount,currency\nT1,0,1,USD\n'
+    result = upload(client, csv, status=422)
+    assert [(e["row"], e["field"], e["code"]) for e in result["error"]["details"]] == [
+        (1, "transaction_date", "MISSING_HEADER"), (1, "amount", "INVALID_CSV"),
+        (2, "currency", "UNSUPPORTED_CURRENCY")]
+    assert result["counts"]["total"] is None
+    assert result["counts"]["imported"] == 0
+
+
+def test_malformed_rows_never_participate_in_duplicate_classification(client):
+    csv = ('transaction_id,transaction_date,amount,description\n'
+           'X,2026-01-01,1,ok\nX,2026-01-01,2,bad"quote\nX,2026-01-01,1,ok')
+    result = upload(client, csv, status=422)
+    assert result["counts"] == dict(total=3, valid=1, duplicate=1, invalid=1, conflict=0, imported=0)

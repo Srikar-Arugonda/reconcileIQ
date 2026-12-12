@@ -8,9 +8,14 @@ from .models import Invoice, Payment, Settlement
 from .scoring import normalize, reference_pattern, score_candidate
 
 
+MIN_PLAUSIBLE = 60
+MIN_STRONG = 90
+
+
 @dataclass
 class Review:
     transaction_id: str
+    referenced: bool = False
     classification: str = "NEEDS_REVIEW"
     candidates: list[dict] = field(default_factory=list)
     findings: list[dict] = field(default_factory=list)
@@ -22,6 +27,17 @@ class Review:
             reason=reason, **details,
         ))
 
+    def classification_reason(self) -> str:
+        if self.settlement:
+            return "An active user approval links this payment to an invoice."
+        if self.classification == "STRONG_MATCH":
+            return f"Exact reference and amount, score of at least {MIN_STRONG}, and no review flags."
+        if self.findings:
+            return " ".join(dict.fromkeys(item["reason"] for item in self.findings))
+        if not self.referenced:
+            return f"No known invoice reference. The score meets the {MIN_PLAUSIBLE}-point review threshold."
+        return f"Exact reference and amount, but the score is below {MIN_STRONG} for a strong match."
+
     def result(self) -> dict:
         suggested = None
         if self.candidates and self.classification != "AMBIGUOUS":
@@ -29,6 +45,7 @@ class Review:
         return dict(
             transaction_id=self.transaction_id,
             classification=self.classification,
+            classification_reason=self.classification_reason(),
             suggested_invoice_id=suggested,
             settlement_id=self.settlement.settlement_id if self.settlement else None,
             reason_codes=sorted({finding["code"] for finding in self.findings}),
@@ -72,7 +89,7 @@ class Matcher:
         return sorted(set(self.pattern.findall(payment.description or "")))
 
     def review(self, payment: Payment, references: list[str]) -> Review:
-        review = Review(payment.transaction_id)
+        review = Review(payment.transaction_id, referenced=bool(references))
         if payment.transaction_id in self.approved:
             review.classification = "RECONCILED"
             review.settlement = self.approved[payment.transaction_id]
@@ -90,7 +107,7 @@ class Matcher:
         suppressed = []
         for invoice in pool:
             candidate = score_candidate(payment, invoice, payer, bool(references))
-            if not references and candidate["score"] < 60:
+            if not references and candidate["score"] < MIN_PLAUSIBLE:
                 continue
             if (payment.transaction_id, invoice.invoice_id) in self.rejections:
                 suppressed.append(invoice.invoice_id)
@@ -110,7 +127,7 @@ class Matcher:
 
         review.candidates.sort(key=lambda item: (-item["score"], item["invoice_id"]))
         review.findings.sort(key=lambda item: item["invoice_ids"])
-        if references and review.candidates[0]["score"] >= 90 and not review.findings:
+        if references and review.candidates[0]["score"] >= MIN_STRONG and not review.findings:
             review.classification = "STRONG_MATCH"
         return review
 

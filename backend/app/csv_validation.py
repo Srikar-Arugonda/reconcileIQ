@@ -14,6 +14,10 @@ REQUIRED = {
     "payments": ("transaction_id", "transaction_date", "amount"),
 }
 OPTIONAL = {"invoices": ("currency",), "payments": ("payer_name", "description", "currency")}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_FIELD_CHARS = 1_048_576
+# Let the parser finish even oversized fields so later rows remain readable.
+csv.field_size_limit(max(csv.field_size_limit(), MAX_UPLOAD_BYTES))
 MAX_AMOUNT = Decimal("92233720368547758.07")
 
 
@@ -49,16 +53,18 @@ def valid_date(value: str) -> bool:
         return False
 
 
-def validate_row(batch: Batch, line: int, fields: dict[str, str]) -> None:
+def validate_row(batch: Batch, line: int, fields: dict[str, str], unreadable: set[str],
+                 errors_before_row: int) -> None:
     identifier = fields.get(batch.key) or None
     required = REQUIRED[batch.dataset]
     record = {name: fields.get(name) or None for name in required + OPTIONAL[batch.dataset]}
-    error_count = len(batch.errors)
 
     def report(name, code, message):
         batch.error(code, message, line, name, identifier)
 
     for name in required:
+        if name in unreadable:
+            continue
         if not record[name]:
             report(name, "REQUIRED_FIELD", f"{name} is required.")
         elif name.endswith("_date") and not valid_date(record[name]):
@@ -78,12 +84,47 @@ def validate_row(batch: Batch, line: int, fields: dict[str, str]) -> None:
             report("amount", "INVALID_AMOUNT",
                    "Use positive INR up to 92233720368547758.07 with at most two decimal places.")
 
-    if len(batch.errors) == error_count:
+    if batch.total is not None and len(batch.errors) == errors_before_row:
         batch.groups.setdefault(identifier, []).append((line, record))
+
+
+# Consume escaped pairs until the single closing quote. The reader below
+# decodes multiline values but tolerates malformed quoting for diagnostics.
+QUOTED_FIELD = re.compile(r'"[^"]*+(?:""[^"]*+)*+"')
+
+
+def field_errors(text: str, offset: int, values: list[str]) -> tuple[list[tuple[int, str, str]], bool]:
+    """Validate raw quoting and decoded sizes without discarding other fields."""
+    problems = []
+    for index, value in enumerate(values):
+        if len(value) > MAX_FIELD_CHARS:
+            problems.append((index, "FIELD_TOO_LONG", f"CSV fields may contain at most {MAX_FIELD_CHARS:,} characters."))
+        if "\x00" in value:
+            problems.append((index, "INVALID_CSV", "Null character in CSV field."))
+        if text.startswith('"', offset):
+            quoted = QUOTED_FIELD.match(text, offset)
+            if not quoted:
+                problems.append((index, "INVALID_CSV", "Unterminated quoted field."))
+                return problems, True
+            offset = quoted.end()
+            if offset < len(text) and text[offset] not in ",\r\n":
+                problems.append((index, "INVALID_CSV", "Unexpected text after closing quote."))
+                if index + 1 < len(values):
+                    offset = text.index(",", offset)
+        else:
+            if '"' in value:
+                problems.append((index, "INVALID_CSV", "A double quote inside an unquoted field is invalid."))
+            offset += len(value)
+        offset += 1  # delimiter
+    return problems, False
 
 
 def parse_csv(dataset: Dataset, content: bytes) -> Batch:
     batch = Batch(dataset)
+    if len(content) > MAX_UPLOAD_BYTES:
+        batch.total = None
+        batch.error("FILE_TOO_LARGE", "CSV files may contain at most 10 MiB.")
+        return batch
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -91,39 +132,55 @@ def parse_csv(dataset: Dataset, content: bytes) -> Batch:
         batch.error("INVALID_CSV", "The file must be UTF-8.")
         return batch
 
-    reader = csv.reader(StringIO(text, newline=""), strict=True)
+    stream = StringIO(text, newline="")
+    reader = csv.reader(stream, strict=False)
     headers = None
-    try:
-        while True:
-            line = reader.line_num + 1
-            values = next(reader, None)
-            if values is None:
-                break
-            values = [value.strip() for value in values]
-            if not any(values):
-                continue
-            if headers is None:
-                headers = values
-                for name in REQUIRED[dataset] + OPTIONAL[dataset]:
-                    if name in REQUIRED[dataset] and name not in headers:
-                        batch.error("MISSING_HEADER", f"Missing {name}.", line, name)
-                    if headers.count(name) > 1:
-                        batch.error("INVALID_CSV", f"Repeated {name}.", line, name)
-                if batch.errors:
-                    batch.total = None
-                    return batch
-                continue
+    unavailable = set()
+    while True:
+        line = reader.line_num + 1
+        offset = stream.tell()
+        values = next(reader, None)
+        if values is None:
+            break
+        problems, unterminated = field_errors(text, offset, values)
+        if unterminated:
+            batch.total = None
+        values = [value.strip() for value in values]
+        if not problems and not any(values):
+            continue
+        if headers is None:
+            for index, code, message in problems:
+                batch.error(code, message, line)
+                values[index] = ""
+            headers = values
+            for name in REQUIRED[dataset] + OPTIONAL[dataset]:
+                if name in REQUIRED[dataset] and name not in headers:
+                    batch.error("MISSING_HEADER", f"Missing {name}.", line, name)
+                    unavailable.add(name)
+                if headers.count(name) > 1:
+                    batch.error("INVALID_CSV", f"Repeated {name}.", line, name)
+                    unavailable.add(name)
+            if batch.errors:
+                batch.total = None
+            continue
 
+        errors_before_row = len(batch.errors)
+        unreadable = unavailable.copy()
+        for index, _, _ in problems:
+            if index < len(headers):
+                unreadable.add(headers[index])
+        fields = {name: value for name, value in zip(headers, values) if name not in unreadable}
+        identifier = fields.get(batch.key) or None
+        for index, code, message in problems:
+            name = headers[index] if index < len(headers) else None
+            batch.error(code, message, line, name, identifier)
+        if unterminated:
+            unreadable.update(headers[len(values):])
+        elif len(values) != len(headers):
+            batch.error("INVALID_CSV", "Invalid column count.", line, identifier=identifier)
+        if batch.total is not None:
             batch.total += 1
-            fields = dict(zip(headers, values))
-            if len(values) != len(headers) or any("\x00" in value for value in values):
-                batch.error("INVALID_CSV", "Invalid column count or null character.",
-                            line, identifier=fields.get(batch.key) or None)
-                continue
-            validate_row(batch, line, fields)
-    except csv.Error as error:
-        batch.total = None
-        batch.error("INVALID_CSV", f"Malformed CSV: {error}.", line)
+        validate_row(batch, line, fields, unreadable, errors_before_row)
 
     if batch.total == 0:
         batch.error("INVALID_CSV", "Provide headers and at least one data row.")

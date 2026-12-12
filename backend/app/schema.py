@@ -125,6 +125,21 @@ def add_review_columns(db: Connection) -> None:
         ON audit_events(settlement_id, kind) WHERE settlement_id IS NOT NULL
     """)
     db.exec_driver_sql("""
+        CREATE TRIGGER IF NOT EXISTS validate_event_metadata
+        BEFORE INSERT ON audit_events
+        BEGIN
+            SELECT RAISE(ABORT, 'Invalid audit metadata')
+            WHERE (NEW.kind = 'import' AND (
+                NEW.invoice_id IS NOT NULL OR NEW.transaction_id IS NOT NULL
+                OR NEW.settlement_id IS NOT NULL OR NEW.previous_state IS NOT NULL
+                OR NEW.new_state IS NOT (SELECT outcome FROM imports WHERE import_id = NEW.import_id)
+            ))
+            OR (NEW.kind != 'approve' AND NEW.mode IS NOT NULL)
+            OR (NEW.kind IN ('approve', 'import') AND NEW.note IS NOT NULL)
+            OR (NEW.kind != 'approve' AND NEW.evidence IS NOT NULL);
+        END
+    """)
+    db.exec_driver_sql("""
         CREATE TRIGGER IF NOT EXISTS validate_review_event
         BEFORE INSERT ON audit_events
         WHEN NEW.kind != 'import'
@@ -147,12 +162,99 @@ def add_review_columns(db: Connection) -> None:
     """)
 
 
+def add_audit_guards(db: Connection) -> None:
+    # Install alongside the original shape checks so upgrades preserve event IDs.
+    db.exec_driver_sql("""
+        CREATE TRIGGER IF NOT EXISTS validate_audit_source
+        BEFORE INSERT ON audit_events
+        BEGIN
+            SELECT RAISE(ABORT, 'Invalid audit metadata')
+            WHERE NEW.actor IS NOT 'local_user'
+               OR NEW.occurred_at NOT GLOB '????-??-??T??:??:??*Z'
+               OR strftime('%Y-%m-%dT%H:%M:%S', substr(NEW.occurred_at, 1, 19), '+0 days')
+                  IS NOT substr(NEW.occurred_at, 1, 19)
+               OR (length(NEW.occurred_at) != 20 AND (
+                   substr(NEW.occurred_at, 20, 1) != '.'
+                   OR length(NEW.occurred_at) NOT BETWEEN 22 AND 27
+                   OR substr(NEW.occurred_at, 21, length(NEW.occurred_at)-21) GLOB '*[^0-9]*'
+               ));
+
+            -- SQLite REPLACE can bypass delete triggers on unique conflicts.
+            SELECT RAISE(ABORT, 'Cannot replace audit history')
+            WHERE EXISTS (SELECT 1 FROM audit_events WHERE event_id = NEW.event_id
+                OR import_id = NEW.import_id
+                OR (settlement_id = NEW.settlement_id AND kind = NEW.kind));
+
+            SELECT RAISE(ABORT, 'Missing rejection')
+            WHERE NEW.kind = 'reject' AND NOT EXISTS (
+                SELECT 1 FROM rejections
+                WHERE transaction_id = NEW.transaction_id AND invoice_id = NEW.invoice_id
+            );
+            SELECT RAISE(ABORT, 'Approval does not match active settlement')
+            WHERE NEW.kind = 'approve' AND NOT EXISTS (
+                SELECT 1 FROM settlements WHERE settlement_id = NEW.settlement_id
+                AND approved_at = NEW.occurred_at AND reversed_at IS NULL
+            );
+            SELECT RAISE(ABORT, 'Missing approved settlement reversal')
+            WHERE NEW.kind = 'reverse' AND NOT EXISTS (
+                SELECT 1 FROM settlements JOIN audit_events USING (settlement_id)
+                WHERE settlement_id = NEW.settlement_id AND reversed_at = NEW.occurred_at
+                AND kind = 'approve'
+            );
+        END
+    """)
+    db.exec_driver_sql("""
+        CREATE TRIGGER IF NOT EXISTS validate_approval_evidence
+        BEFORE INSERT ON audit_events WHEN NEW.kind = 'approve'
+        BEGIN
+            SELECT RAISE(ABORT, 'Invalid approval metadata')
+            WHERE (NEW.mode = 'suggested' AND NEW.evidence IS NULL)
+               OR (NEW.previous_state = 'rejected' AND
+                   (NEW.mode IS NOT 'manual' OR NEW.evidence IS NOT NULL))
+               OR (NEW.evidence IS NOT NULL AND NOT json_valid(NEW.evidence));
+
+            SELECT RAISE(ABORT, 'Invalid approval evidence')
+            WHERE NEW.evidence IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM settlements WHERE settlement_id = NEW.settlement_id
+                AND json_type(NEW.evidence, '$.transaction_id') = 'text'
+                AND json_extract(NEW.evidence, '$.transaction_id') = transaction_id
+                AND json_type(NEW.evidence, '$.invoice_id') = 'text'
+                AND json_extract(NEW.evidence, '$.invoice_id') = invoice_id
+                AND json_type(NEW.evidence, '$.score') IN ('integer','real')
+                AND json_extract(NEW.evidence, '$.score') BETWEEN 0 AND 100
+                AND json_type(NEW.evidence, '$.signals') = 'array'
+                AND json_array_length(NEW.evidence, '$.signals') = 4
+            );
+            SELECT RAISE(ABORT, 'Invalid approval signals')
+            WHERE NEW.evidence IS NOT NULL AND EXISTS (
+                SELECT 1 FROM json_each(NEW.evidence, '$.signals')
+                WHERE CASE WHEN type != 'object' THEN 1 ELSE
+                    coalesce(json_extract(value, '$.name'), '') NOT IN
+                        ('amount', 'reference', 'customer_name', 'date')
+                    OR json_type(value, '$.reason') IS NOT 'text'
+                    OR trim(json_extract(value, '$.reason')) = ''
+                    OR coalesce(json_type(value, '$.points'), '') NOT IN ('integer','real')
+                    OR json_extract(value, '$.points') NOT BETWEEN 0 AND 100
+                END
+            );
+            SELECT RAISE(ABORT, 'Inconsistent approval score')
+            WHERE NEW.evidence IS NOT NULL AND (
+                SELECT count(DISTINCT json_extract(value, '$.name')) != 4
+                    OR abs(sum(json_extract(value, '$.points')) -
+                           json_extract(NEW.evidence, '$.score')) > 0.000000001
+                FROM json_each(NEW.evidence, '$.signals')
+            );
+        END
+    """)
+
+
 def initialize_schema(engine: Engine) -> None:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
         for statement in SCHEMA:
             db.exec_driver_sql(statement)
         add_review_columns(db)
+        add_audit_guards(db)
         for table in ("imports", "invoices", "payments", "audit_events"):
             for operation in ("UPDATE", "DELETE"):
                 db.exec_driver_sql(f"""

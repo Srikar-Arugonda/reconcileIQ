@@ -102,3 +102,21 @@ def test_active_settlement_and_pair_specific_suppression():
     assert [s["invoice_id"] for s in data["suggestions"]] == ["C"]
     assert reconcile([], [payment()])["results"][0]["classification"] == "UNMATCHED"
     assert reconcile(invoices, [])["results"] == []
+
+
+@pytest.mark.parametrize("receipt,reason", [
+    (payment(), "at least 90"),
+    (payment(description=None), "60-point review threshold"),
+    (payment(payer=None), "below 90"),
+    (payment(payer=None, description=None), "No plausible open invoice"),
+])
+def test_classification_explains_threshold_and_evidence(receipt, reason):
+    result, = reconcile([invoice()], [receipt])["results"]
+    assert reason in result["classification_reason"]
+
+
+def test_explanation_uses_final_competing_classification():
+    data = reconcile([invoice()], [payment("A"), payment("B")])
+    for result in data["results"]:
+        assert "Multiple payments claim" in result["classification_reason"]
+        assert "no review flags" not in result["classification_reason"]

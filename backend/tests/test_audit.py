@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -129,3 +130,90 @@ def test_skipped_audit_insert_prevents_financial_commit(tmp_path):
         failed, = history(api)
         assert failed["import"]["outcome"] == "failed"
         assert failed["import"]["counts"]["imported"] == 0
+
+
+def test_import_event_must_match_batch_and_exclude_decision_fields(tmp_path):
+    path = tmp_path / "metadata.sqlite3"
+    with TestClient(create_app(path)), closing(sqlite3.connect(path)) as db:
+        db.execute("""INSERT INTO imports (filename, dataset, outcome, imported_rows)
+                      VALUES ('invalid.csv', 'payments', 'rejected', 0)""")
+        for state, mode, note in [('accepted', None, None), ('rejected', 'manual', None),
+                                  ('rejected', None, 'unexpected')]:
+            with pytest.raises(sqlite3.IntegrityError, match="Invalid audit metadata"):
+                db.execute("""INSERT INTO audit_events
+                    (occurred_at, actor, kind, import_id, new_state, mode, note)
+                    VALUES ('2026-01-01T00:00:00Z', 'local_user', 'import', 1, ?, ?, ?)""",
+                           (state, mode, note))
+
+
+def test_audit_source_checks_survive_upgrade(tmp_path):
+    path = tmp_path / "upgrade.sqlite3"
+    with TestClient(create_app(path)) as api:
+        upload(api, "invoices", INVOICES)
+        upload(api, "payments", PAYMENTS)
+        original = history(api)
+    # Simulate the schema before the source and evidence guards were introduced.
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("DROP TRIGGER validate_audit_source; DROP TRIGGER validate_approval_evidence;")
+
+    with TestClient(create_app(path)) as api, closing(sqlite3.connect(path)) as db:
+        assert history(api) == original
+        db.execute("PRAGMA foreign_keys = ON")
+        with pytest.raises(sqlite3.IntegrityError, match="Cannot replace audit history"):
+            db.execute("""INSERT OR REPLACE INTO audit_events
+                (occurred_at, actor, kind, import_id, new_state)
+                VALUES ('2026-01-01T00:00:00Z','local_user','import',1,'accepted')""")
+        db.execute("""INSERT INTO imports (filename, dataset, outcome, imported_rows)
+                      VALUES ('bad.csv', 'payments', 'failed', 0)""")
+        for actor, timestamp in [("someone", "2026-01-01T00:00:00Z"), ("local_user", "invalid"),
+                                 ("local_user", "2026-02-30T00:00:00Z"),
+                                 ("local_user", "2026-01-01T00:00:00+05:30")]:
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute("""INSERT INTO audit_events
+                    (occurred_at, actor, kind, import_id, new_state)
+                    VALUES (?, ?, 'import', 3, 'failed')""", (timestamp, actor))
+        with pytest.raises(sqlite3.IntegrityError, match="Missing rejection"):
+            db.execute("""INSERT INTO audit_events
+                (occurred_at, actor, kind, transaction_id, invoice_id, previous_state, new_state)
+                VALUES ('2026-01-01T00:00:00Z','local_user','reject','P1','I1','eligible','rejected')""")
+        db.rollback()
+        assert api.post(f"{API}/settlements", json=dict(PAIR, revision="2", mode="suggested")).is_success
+        with pytest.raises(sqlite3.IntegrityError, match="Missing approved settlement reversal"):
+            db.execute("""INSERT INTO audit_events
+                (occurred_at, actor, kind, settlement_id, previous_state, new_state)
+                VALUES ('2026-01-01T00:00:00Z','local_user','reverse',1,'active','reversed')""")
+        db.rollback()
+        assert len(history(api)) == 3
+        assert api.post(f"{API}/settlements/1/reversal", json={}).is_success
+        assert history(api)[2:] == original
+
+
+def test_approval_evidence_must_describe_the_selected_pair(tmp_path):
+    path = tmp_path / "evidence.sqlite3"
+    with TestClient(create_app(path)) as api, closing(sqlite3.connect(path)) as db:
+        upload(api, "invoices", INVOICES)
+        upload(api, "payments", PAYMENTS)
+        candidate, = api.post(f"{API}/reconciliations", json={}).json()["suggestions"]
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("""INSERT INTO settlements
+            (transaction_id, invoice_id, amount_paise, approved_at)
+            VALUES ('P1','I1',10001,'2026-01-01T00:00:00Z')""")
+        statement = """INSERT INTO audit_events
+            (occurred_at, actor, kind, settlement_id, previous_state, new_state, mode, evidence)
+            VALUES ('2026-01-01T00:00:00Z','local_user','approve',1,?,'active',?,?)"""
+        for evidence in [None, "bad json", "null", "{}", "[]",
+                         json.dumps(dict(candidate, transaction_id="P2")),
+                         json.dumps(dict(candidate, invoice_id="I2")),
+                         json.dumps(dict(candidate, score=101)),
+                         json.dumps(dict(candidate, score=99)),
+                         json.dumps(dict(candidate, signals=[candidate["signals"][0]] * 4)),
+                         json.dumps(dict(candidate, signals=[])),
+                         json.dumps(dict(candidate, signals=[None] * 4))]:
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(statement, ("eligible", "suggested", evidence))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(statement, ("rejected", "suggested", json.dumps(candidate)))
+        db.execute(statement, ("eligible", "suggested", json.dumps(candidate)))
+        db.commit()
+        approval, = [event for event in history(api) if event["kind"] == "approve"]
+        assert approval["evidence"] == candidate

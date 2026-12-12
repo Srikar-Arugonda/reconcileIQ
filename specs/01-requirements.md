@@ -5,7 +5,7 @@
 
 ### FR-01: Data Ingestion
 
-Accept UTF-8 CSV files with a header row. Use `YYYY-MM-DD` dates and decimal rupee amounts with a period as the decimal separator.
+Accept UTF-8 CSV files with a header row under the [F01 quoting and size rules](features/F01-data-ingestion.md#inputs). Use `YYYY-MM-DD` dates and decimal rupee amounts with a period as the decimal separator.
 
 | Dataset | Required fields | Optional fields |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Calculate totals from accepted records and active settlements only.
 
 ### FR-06: Audit History
 
-Append an event for each import attempt, approval, rejection and reversal. Record the import outcome even when the file fails validation. Include the timestamp, event type, relevant record or import IDs and any previous and resulting states. Preserve earlier events when reversing a settlement.
+Append an event for each import attempt, approval, rejection and reversal. Record the import outcome even when the file fails validation. Include the timestamp, event type, relevant record or import IDs and any previous and resulting states. Preserve earlier events when reversing a settlement. After a confirmed import rollback, attempt a separate failed event even on database contention. If storage prevents confirmation, explicitly report the audit failure. If the original commit is uncertain, instruct the user to check history before retrying.
 
 ## Non-Functional Requirements
 

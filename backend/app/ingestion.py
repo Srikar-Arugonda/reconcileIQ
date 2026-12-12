@@ -87,14 +87,17 @@ def import_csv(engine: Engine, dataset: Dataset, filename: str, content: bytes) 
     except SQLAlchemyError as error:
         if committing:
             raise ImportFailure("OUTCOME_UNKNOWN", "Check import history before retrying.") from error
-        if isinstance(error, OperationalError) and "locked" in str(error.orig):
-            raise ImportFailure("DATABASE_BUSY", "Database busy. Retry the upload.") from error
         # The financial transaction has rolled back. Record failure independently.
         try:
             with engine.begin() as db:
                 failed = write_attempt(db, dataset, filename, "failed", counts, [])
         except SQLAlchemyError as failure:
-            raise ImportFailure("AUDIT_FAILED", "Could not record the failed import.") from failure
+            raise ImportFailure(
+                "AUDIT_FAILED",
+                "No records imported. Could not confirm the audit entry. Check history before retrying.",
+            ) from failure
+        if isinstance(error, OperationalError) and "locked" in str(error.orig):
+            raise ImportFailure("DATABASE_BUSY", "Database busy. Failure recorded. Retry the upload.", failed) from error
         raise ImportFailure("WRITE_FAILED", "Import rolled back.", failed) from error
 
     if batch.errors:

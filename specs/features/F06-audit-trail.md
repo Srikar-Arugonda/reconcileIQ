@@ -38,6 +38,7 @@ Event data must preserve the facts at the time of the action. A historical appro
 - Write successful import and decision events in the same database transaction as their corresponding batch or decision. If event persistence fails, roll back the associated state change.
 - Each import attempt, including a validation rejection, gets its own import event, even if all rows are identical duplicates. This records an action, not a new financial record.
 - Repeating an approval, rejection or reversal that is already applied is a no-op; do not generate duplicate decision events.
+- If the import rolls back, attempt one separate failed import and event transaction, including after a writer lock timeout. Return `AUDIT_FAILED` if the event cannot be confirmed. An uncertain original commit returns `OUTCOME_UNKNOWN` without a second event.
 - Failed or rejected API requests are not successful decision events. Do not represent them as completed financial actions.
 - Provide no update or delete API for audit records. Reversal adds an event instead of deleting the original approval. This is an application-level append-only history, not a tamper-proof compliance system.
 

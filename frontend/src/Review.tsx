@@ -6,7 +6,7 @@ import {dateLabel, labels, money, readable} from './format'
 export type Decision = {path: string; body: object; message: string}
 type Props = {data: Workspace; decide: (decision: Decision) => void}
 
-function Details({data, payment, decide}: Props & {payment: Payment}) {
+function Details({data, payment, reason, decide}: Props & {payment: Payment; reason: string}) {
   const [selected, setSelected] = useState('')
   const [manual, setManual] = useState('')
   const [note, setNote] = useState('')
@@ -36,6 +36,7 @@ function Details({data, payment, decide}: Props & {payment: Payment}) {
     <div className="row"><h2>{id}</h2><strong>{money(payment.amount_paise)}</strong></div>
     <p>{dateLabel(payment.transaction_date)} · {payment.payer_name || 'Payer unavailable'}</p>
     <p>{payment.description || 'No description'}</p>
+    {(!findings.length || settlement) && <p><strong>Why this status? </strong>{reason}</p>}
     {findings.map((f, index) => <div className="finding" key={index}>
       <strong>{readable(f.code)}</strong>
       <p>{f.reason}</p>
@@ -110,6 +111,6 @@ export default function Review({data, decide}: Props) {
       })}
     </section>
     {selected && <Details key={JSON.stringify([data.summary.revision, selected.transaction_id])}
-      data={data} payment={selected} decide={decide}/>}
+      data={data} payment={selected} reason={results.get(selected.transaction_id)!.classification_reason} decide={decide}/>}
   </div>
 }

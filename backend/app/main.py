@@ -3,14 +3,15 @@ from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .audit import AuditWriteError, audit_events
-from .csv_validation import Dataset
+from .csv_validation import MAX_UPLOAD_BYTES, Dataset
 from .database import DEFAULT_DATABASE, check_database, create_database
 from .ingestion import ImportFailure, import_csv
 from .reconciliation.service import run_reconciliation
@@ -78,8 +79,16 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
             raise HTTPException(503, "Database unavailable") from error
         return {"status": "ok", "database": "connected"}
 
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, error: StarletteHTTPException):
+        if error.status_code == 400:
+            return request_error(400, "MALFORMED_REQUEST", "Cannot parse the request body.")
+        return await http_exception_handler(request, error)
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
+        if any(item["type"] == "json_invalid" for item in error.errors()):
+            return request_error(400, "MALFORMED_REQUEST", "Invalid JSON body.")
         if request.url.path == "/api/v1/reconciliations":
             return request_error(422, "INVALID_REQUEST", "Send an empty JSON object.")
         if request.url.path.startswith(("/api/v1/settlements", "/api/v1/rejections")):
@@ -100,7 +109,7 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
             return request_error(422, "INVALID_REQUEST", "Send exactly one dataset and one file.")
         try:
             summary = await run_in_threadpool(
-                import_csv, engine, dataset, file.filename or "", await file.read()
+                import_csv, engine, dataset, file.filename or "", await file.read(MAX_UPLOAD_BYTES + 1)
             )
         except ImportFailure as error:
             status = 503 if error.code in {"DATABASE_BUSY", "OUTCOME_UNKNOWN"} else 500

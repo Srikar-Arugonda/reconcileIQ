@@ -47,7 +47,7 @@ Draft for the local FastAPI backend. See [requirements](01-requirements.md) and 
 }
 ```
 
-Other validation codes include `INVALID_CSV`, `MISSING_HEADER`, `REQUIRED_FIELD`, `INVALID_DATE` and `UNSUPPORTED_CURRENCY`. Reuploading creates another audited attempt. Identical financial records are skipped.
+File and field limits from [F01](features/F01-data-ingestion.md#inputs) produce `FILE_TOO_LARGE` and `FIELD_TOO_LONG` in the 422 error details. Other validation codes include `INVALID_CSV`, `MISSING_HEADER`, `REQUIRED_FIELD`, `INVALID_DATE` and `UNSUPPORTED_CURRENCY`. Reuploading creates another audited attempt. Identical financial records are skipped.
 
 ## Records and manual selection
 
@@ -71,7 +71,7 @@ Invoice collections also include `as_of` at the top level for overdue evaluation
 {
   "revision":"8",
   "as_of":"2026-05-11",
-  "results":[{"transaction_id":"T01","classification":"STRONG_MATCH","suggested_invoice_id":"001","settlement_id":null,"reason_codes":[]}],
+  "results":[{"transaction_id":"T01","classification":"STRONG_MATCH","classification_reason":"Exact reference and amount, score of at least 90, and no review flags.","suggested_invoice_id":"001","settlement_id":null,"reason_codes":[]}],
   "suggestions":[{
     "transaction_id":"T01","invoice_id":"001","score":90,"name_similarity":100,"days_from_due":-21,
     "signals":[
@@ -87,7 +87,7 @@ Invoice collections also include `as_of` at the top level for overdue evaluation
 }
 ```
 
-Return one result per payment using [F02 classification precedence](features/F02-reconciliation-engine.md). Use null for no single recommendation. Reconciled payments include the active settlement ID. Return plausible suggestions ordered by transaction ID, descending score and invoice ID. Expose actual signal contributions, similarity and signed days from due date. Explain missing evidence. Ranking never settles a payment.
+Return one result per payment using [F02 classification precedence](features/F02-reconciliation-engine.md). Use null for no single recommendation. Reconciled payments include the active settlement ID. Return plausible suggestions ordered by transaction ID, descending score and invoice ID. Expose actual signal contributions, similarity and signed days from due date. Explain missing evidence. Each result includes a readable `classification_reason` based on the final classification. Ranking never settles a payment.
 
 Use [F03 codes](features/F03-discrepancy-detection.md#outputs) for findings and payment reason codes. Include all relevant invoice and transaction IDs and a readable reason. Multiple flags may overlap. For `UNDERPAYMENT` and `OVERPAYMENT` include `expected_paise`, `received_paise` and absolute `difference_paise`. Fully suppressed candidates yield `REJECTED`. Ambiguous results return a null `suggested_invoice_id`.
 

@@ -73,7 +73,7 @@ Vite forwards `/api` from `127.0.0.1:5173` to FastAPI on `127.0.0.1:8000`. FastA
 | `POST /api/v1/rejections` | Payment and invoice IDs, revision and optional note | `201` for a new rejection, `200` for an existing rejection |
 | `POST /api/v1/settlements/{settlement_id}/reversal` | Empty JSON object or optional note | `200` with the reversed settlement, including retries |
 
-Malformed import requests can return `415` or `422` before an import begins. Storage and audit failures return `500` or `503`. If the commit outcome is uncertain, the API reports `OUTCOME_UNKNOWN`.
+Malformed JSON and multipart bodies return `400 MALFORMED_REQUEST`. Unsupported or incomplete import requests can return `415` or `422` before an import begins. Storage and audit failures return `500` or `503`. If the commit outcome is uncertain, the API reports `OUTCOME_UNKNOWN`.
 
 ## Persistence and import transaction
 
@@ -82,7 +82,9 @@ Startup initializes `imports`, `invoices`, `payments`, `audit_events`, `settleme
 1. Parse and validate outside the write transaction. Convert decimal INR to integer paise.
 2. Acquire the SQLite writer lock with `BEGIN IMMEDIATE` before comparing IDs with stored records. Skip identical duplicates and flag conflicting IDs.
 3. Commit accepted rows, the import summary and one audit event together. A validation rejection commits only the summary and event.
-4. After a confirmed rollback, attempt to record a storage failure in a separate transaction. Report an audit failure if that write also fails.
+4. After a confirmed rollback, attempt to record a storage failure in a separate transaction. A writer lock timeout follows this same path. Retry only the audit transaction. Return `DATABASE_BUSY` with the failed batch if recorded or `AUDIT_FAILED` if persistence cannot be confirmed.
+
+The upload handler reads at most 10 MiB plus one byte from the multipart file to detect overflow. The [F01 parser](features/F01-data-ingestion.md#inputs) enforces quoting and decoded field limits and resumes at recoverable row boundaries. The parser reports structural errors alongside validation errors for independently readable fields, preserving source IDs and physical starting lines where available. Ambiguous columns are excluded from field checks. Each malformed record counts once and stays out of duplicate detection. An unterminated quoted field makes the total unknown.
 
 ## Reconciliation snapshot
 
@@ -92,7 +94,7 @@ The service reads the audit revision, source records, active settlements and rej
 
 Each run derives findings from the same snapshot as the recommendations. The engine reuses extracted invoice references and checks all distinct receipts, including allocated payments. A shared reference, a reference to another payment's settled invoice, or equal payment date, integer amount and nonblank payer name produces a potential duplicate flag. Payer comparison trims surrounding whitespace and ignores case. An identical reimport contributes no additional receipt.
 
-Each payment appears once in `results`. A duplicate flag downgrades a strong recommendation to `NEEDS_REVIEW` while preserving higher-priority classifications. Shared findings list all related IDs. The engine combines evidence for identical groups and keeps partially overlapping groups separate.
+Each payment appears once in `results`. The engine derives `classification_reason` from the final status, applicable thresholds and findings. The review panel displays the explanation or the corresponding findings. A duplicate flag downgrades a strong recommendation to `NEEDS_REVIEW` while preserving higher-priority classifications. Shared findings list all related IDs. The engine combines evidence for identical groups and keeps partially overlapping groups separate.
 
 Every invoice without an active settlement receives `OUTSTANDING`. It also receives `OVERDUE` when its due date precedes the snapshot's `as_of` date. Invoice findings have an empty transaction list. A subsequent run observes imports, rejections, approvals and reversals without persisting flags or changing balances.
 
@@ -105,7 +107,7 @@ Each collection read returns its snapshot revision. Match the invoice and paymen
 3. Recheck the source records, exact amount and availability. Suggested approval and rejection require a current suggestion. Approval clears only the selected pair's rejection. Undo targets the original settlement ID and never reinstates a superseded rejection.
 4. Commit the change and its event together. Audit failure rolls back the change. An approval preserves its mode and available scoring evidence. Rejection and reversal preserve optional notes. A retry of an applied action returns existing state without another event.
 
-Startup extends existing audit tables in one schema transaction, preserving import events and their IDs. Unique indexes prevent repeated approval and reversal events for a settlement.
+Startup extends existing audit tables in one schema transaction. New insert checks preserve historical events and their IDs without modifying prior evidence. Unique indexes prevent repeated approval and reversal events for a settlement.
 
 ## Audit trail
 
@@ -113,7 +115,7 @@ The import and review services call `append_event` on their existing SQLite conn
 
 Each event records its UTC timestamp, actor and state transition. Import events reference immutable batch counts. Rejection events identify the payment and invoice directly. Approval and reversal events reference the original settlement ID, which resolves to immutable source IDs and an integer paise amount. Approval stores its mode and the available scoring evidence at decision time. Unsuggested manual approvals carry null evidence. Undo appends a reversal and a later approval receives its own settlement ID.
 
-`GET /api/v1/audit-events` reads the complete history and the highest committed event ID in one snapshot. It orders by UTC instant and then numeric event ID, both descending. Parsing timestamps preserves chronological order across older whole-second and newer fractional-second records. The Activity view shows local times with expandable UTC details, notes and saved scoring reasons. Database triggers prevent updates and deletes through ordinary SQL operations.
+`GET /api/v1/audit-events` reads the complete history and the highest committed event ID in one snapshot. It orders by UTC instant and then numeric event ID, both descending. Parsing timestamps preserves chronological order across older whole-second and newer fractional-second records. The Activity view shows local times with expandable UTC details, notes and saved scoring reasons. Database triggers prevent updates, deletes and replacement of existing audit records. They check the local actor, UTC timestamp, event-specific fields and the corresponding batch outcome, rejection or settlement transition. Suggested approvals require evidence for the selected pair. When evidence is present, the four named signals must have readable reasons and their contributions must sum to the recorded score. The reconciliation engine owns the scoring formula.
 
 ## Dashboard and browser workflow
 

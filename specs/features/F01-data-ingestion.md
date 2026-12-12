@@ -12,7 +12,9 @@ As a business owner, I want to upload two CSV files and see which records were i
 
 ## Inputs
 
-Two separate UTF-8 CSV uploads (UTF-8 BOM accepted). Use the [FR-01 schema](../01-requirements.md#fr-01-data-ingestion). Column order is flexible.
+Two separate UTF-8 CSV uploads (UTF-8 BOM accepted). Use the [FR-01 schema](../01-requirements.md#fr-01-data-ingestion). Column order is flexible. Each CSV is limited to 10 MiB including any BOM. Each decoded field, including header and ignored fields, is limited to 1,048,576 characters before trimming. Return `FILE_TOO_LARGE` or `FIELD_TOO_LONG` and reject the batch on overflow.
+
+Use commas as delimiters. Double quotes must enclose the entire field. Double any embedded quote. Allow commas and line breaks inside quoted fields. Reject stray quotes and text after a closing quote. Continue validation at the next recoverable record boundary. An unterminated quoted field consumes the remaining lines, so the record count is unknown.
 
 | Dataset | Required columns | Optional columns |
 | --- | --- | --- |

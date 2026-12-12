@@ -24,6 +24,7 @@ type Props = {
 
 export default function Imports({events, results, submit, loadDemo}: Props) {
   return <div className="stack">
+    <p>UTF-8 CSV · Up to 10 MiB per file and 1,048,576 characters per field. Double any embedded quotes inside quoted fields.</p>
     <div className="columns">
       {(['invoices', 'payments'] as const).map(dataset => {
         const {title, icon: Icon, required, optional} = schemas[dataset]

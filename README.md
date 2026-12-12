@@ -42,6 +42,8 @@ curl -F dataset=invoices -F file=@invoices.csv http://127.0.0.1:8000/api/v1/impo
 curl -F dataset=payments -F file=@payments.csv http://127.0.0.1:8000/api/v1/imports
 ```
 
+Each CSV may contain up to 10 MiB. Each field may contain up to 1,048,576 characters. Enclose fields containing commas, double quotes or newlines in double quotes. Write an embedded quote twice, as in `"Acme ""Retail"", Ltd"`.
+
 A successful upload returns HTTP 201 with counts, including identical rows skipped. An invalid CSV returns HTTP 422 and inserts zero financial records. Correct the reported lines and resubmit the whole file. Empty and header-only files are rejected. Blank currency defaults to INR.
 
 ## Run reconciliation
@@ -52,7 +54,7 @@ After importing records, request a fresh review snapshot.
 curl -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8000/api/v1/reconciliations
 ```
 
-The response includes one classification per payment, ranked suggestions and review findings. Ambiguous results have a null suggested invoice ID. Runs leave financial records and audit history unchanged.
+The response includes one classification and its explanation per payment, ranked suggestions and review findings. Ambiguous results have a null suggested invoice ID. Runs leave financial records and audit history unchanged.
 
 ## Review decisions
 
