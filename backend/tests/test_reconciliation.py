@@ -62,14 +62,15 @@ def test_ties_and_near_top_competition_are_order_independent():
         assert result["classification"] == "AMBIGUOUS"
         assert "COMPETING_PAYMENTS" in result["reason_codes"]
         assert result["suggested_invoice_id"] is None
-    assert data["findings"][-1]["transaction_ids"] == ["X", "Y"]
+    competing, = [f for f in data["findings"] if f["code"] == "COMPETING_PAYMENTS"]
+    assert competing["transaction_ids"] == ["X", "Y"]
 
 
 @pytest.mark.parametrize("amount,code", [(11000, "UNDERPAYMENT"), (9000, "OVERPAYMENT")])
 def test_reference_mismatch_blocks_fallback(amount, code):
     data = reconcile([invoice(amount=amount), invoice("OTHER")], [payment()])
     assert data["suggestions"] == []
-    finding, = data["findings"]
+    finding, = [item for item in data["findings"] if item["transaction_ids"]]
     assert finding["code"] == code
     assert finding["expected_paise"] == str(amount)
     assert finding["received_paise"] == "10000"
@@ -95,7 +96,9 @@ def test_active_settlement_and_pair_specific_suppression():
         "RECONCILED", "NEEDS_REVIEW", "REJECTED", "NEEDS_REVIEW"
     ]
     assert data["results"][0]["settlement_id"] == "7"
-    assert data["results"][1]["reason_codes"] == ["SETTLED_REFERENCE"]
+    assert data["results"][1]["reason_codes"] == [
+        "POTENTIAL_DUPLICATE_PAYMENT", "SETTLED_REFERENCE"
+    ]
     assert [s["invoice_id"] for s in data["suggestions"]] == ["C"]
     assert reconcile([], [payment()])["results"][0]["classification"] == "UNMATCHED"
     assert reconcile(invoices, [])["results"] == []

@@ -24,7 +24,8 @@ ReconcileIQ runs locally as a modular monolith. The React frontend calls one Fas
 | [backend/app/reconciliation/](../backend/app/reconciliation/) | Snapshot loading, reference extraction, scoring, classification and competing-payment detection |
 | [backend/app/database.py](../backend/app/database.py) | SQLAlchemy engine, SQLite connection checks and foreign key enforcement |
 | [backend/app/schema.py](../backend/app/schema.py) | Startup creation of tables, constraints and immutability triggers |
-| [backend/tests/](../backend/tests/) | Foundation, ingestion and reconciliation tests using isolated SQLite files |
+| [backend/app/reconciliation/discrepancies.py](../backend/app/reconciliation/discrepancies.py) | Cross-payment duplicate evidence and date-based invoice findings |
+| [backend/tests/](../backend/tests/) | Unit tests for matching and discrepancies, plus API and persistence tests using isolated SQLite files |
 | [frontend/src/](../frontend/src/) | React entry point, connection status screen and Tailwind styles |
 | [frontend/vite.config.ts](../frontend/vite.config.ts) | Local development server and API proxy |
 | [specs/features/](features/) | Feature behavior and acceptance criteria for the [implementation plan](tasks.md) |
@@ -39,7 +40,7 @@ The [requirements](01-requirements.md) define the business rules. Each row descr
 | --- | --- | --- |
 | [FR-01 Data ingestion](features/F01-data-ingestion.md) | Implemented in backend | Validate one CSV, compare normalized records by source ID and commit the batch with its audit event. |
 | [FR-02 Transaction matching](features/F02-reconciliation-engine.md) | Implemented in backend | Read a consistent snapshot of invoices, payments, active settlements and rejected pairs. A pure engine ranks exact-amount candidates, explains scores and checks competing claims across payments. Runs are read-only. |
-| [FR-03 Discrepancy detection](features/F03-discrepancy-detection.md) | Partial | Matching reports ambiguous and competing claims, reference problems, amount differences, pre-invoice payments and unmatched payments. Duplicate-payment and invoice-status reporting remain planned. Multiple findings can apply to one payment. |
+| [FR-03 Discrepancy detection](features/F03-discrepancy-detection.md) | Implemented in backend | Combine F02 matching evidence with cross-payment comparisons and invoice due dates. Return current findings and one primary classification per payment. F05 owns display and dashboard aggregation. |
 | [FR-04 Manual review](features/F04-review-and-approval.md) | Planned | Recheck current eligibility on approval, rejection or reversal. Enforce one active settlement per side and equal amounts in SQLite. Commit each decision with its audit event. |
 | [FR-05 Dashboard](features/F05-dashboard.md) | Planned | Reporting derives totals from accepted records and active settlements. React displays server results, collects uploads and review choices, and refreshes after changes. |
 | [FR-06 Audit history](features/F06-audit-trail.md) | Partial | Ingestion records import outcomes today. Decision events and a read-only activity view are planned. Each service writes its event in the same transaction as the corresponding change. |
@@ -52,7 +53,7 @@ Vite forwards `/api` from `127.0.0.1:5173` to FastAPI on `127.0.0.1:8000`. FastA
 | --- | --- | --- |
 | `GET /api/v1/health` | No body | `200` with API and SQLite status, or `503` if the database check fails |
 | `POST /api/v1/imports` | Multipart form with one `dataset` (`invoices` or `payments`) and one CSV `file` | `201` with revision, import ID, filename, dataset, outcome and counts, including duplicate-only uploads. Invalid CSVs return `422` with errors and zero inserted rows. |
-| `POST /api/v1/reconciliations` | Empty JSON object `{}` | `200` with snapshot revision, business date, results, ranked suggestions and findings. Invalid requests return `422`. Database read failures return `503`. |
+| `POST /api/v1/reconciliations` | Empty JSON object `{}` | `200` with snapshot revision, business date, results, ranked suggestions and payment and invoice findings. Invalid requests return `422`. Database read failures return `503`. |
 
 Malformed import requests can return `415` or `422` before an import begins. Storage and audit failures return `500` or `503`. If the commit outcome is uncertain, the API reports `OUTCOME_UNKNOWN`.
 
@@ -68,6 +69,14 @@ Startup initializes `imports`, `invoices`, `payments`, `audit_events`, `settleme
 ## Reconciliation snapshot
 
 The service reads the audit revision, source records, active settlements and rejected pairs in one explicit SQLite read transaction. It releases the connection before scoring. The engine indexes open invoices by integer paise, ranks plausible candidates and checks near-top claims across payments. Ambiguity leaves the suggested invoice ID null. The response reports the business date in `Asia/Kolkata`. Reconciliation runs write no records.
+
+### Discrepancy detection
+
+Each run derives findings from the same snapshot as the recommendations. The engine reuses extracted invoice references and checks all distinct receipts, including allocated payments. A shared reference, a reference to another payment's settled invoice, or equal payment date, integer amount and nonblank payer name produces a potential duplicate flag. Payer comparison trims surrounding whitespace and ignores case. An identical reimport contributes no additional receipt.
+
+Each payment appears once in `results`. A duplicate flag downgrades a strong recommendation to `NEEDS_REVIEW` while preserving higher-priority classifications. Shared findings list all related IDs. The engine combines evidence for identical groups and keeps partially overlapping groups separate.
+
+Every invoice without an active settlement receives `OUTSTANDING`. It also receives `OVERDUE` when its due date precedes the snapshot's `as_of` date. Invoice findings have an empty transaction list. A subsequent run observes imports, rejections, approvals and reversals without persisting flags or changing balances.
 
 ## Design Constraints
 

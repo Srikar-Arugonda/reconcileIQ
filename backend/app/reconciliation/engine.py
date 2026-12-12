@@ -1,6 +1,9 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
+from .discrepancies import duplicate_findings, invoice_findings
 from .models import Invoice, Payment, Settlement
 from .scoring import normalize, reference_pattern, score_candidate
 
@@ -63,15 +66,18 @@ class Matcher:
             )
         return [] if review.findings else [invoice]
 
-    def review(self, payment: Payment) -> Review:
+    def references(self, payment: Payment) -> list[str]:
+        if not self.pattern:
+            return []
+        return sorted(set(self.pattern.findall(payment.description or "")))
+
+    def review(self, payment: Payment, references: list[str]) -> Review:
         review = Review(payment.transaction_id)
         if payment.transaction_id in self.approved:
             review.classification = "RECONCILED"
             review.settlement = self.approved[payment.transaction_id]
             return review
 
-        description = payment.description or ""
-        references = sorted(set(self.pattern.findall(description))) if self.pattern else []
         if references:
             pool = self.referenced_candidates(payment, references, review)
             if not pool:
@@ -79,7 +85,7 @@ class Matcher:
         else:
             pool = self.by_amount.get(payment.amount_paise, [])
 
-        text = payment.payer_name or description
+        text = payment.payer_name or payment.description or ""
         payer = normalize(self.pattern.sub(" ", text) if self.pattern else text)
         suppressed = []
         for invoice in pool:
@@ -114,10 +120,18 @@ def reconcile(
     payments: list[Payment],
     settlements: tuple[Settlement, ...] = (),
     rejections: frozenset[tuple[str, str]] = frozenset(),
+    *,
+    as_of: date | None = None,
 ) -> dict:
     """Rank each payment first, then detect shared claims without allocating funds."""
     matcher = Matcher(invoices, settlements, rejections)
-    reviews = [matcher.review(p) for p in sorted(payments, key=lambda p: p.transaction_id)]
+    if as_of is None:
+        as_of = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    references = {p.transaction_id: matcher.references(p) for p in payments}
+    reviews = [
+        matcher.review(payment, references[payment.transaction_id])
+        for payment in sorted(payments, key=lambda item: item.transaction_id)
+    ]
     claims = defaultdict(list)
     for review in reviews:
         if not review.candidates:
@@ -145,6 +159,16 @@ def reconcile(
             review.classification = "AMBIGUOUS"
             review.findings.append(finding)
 
+    by_transaction = {review.transaction_id: review for review in reviews}
+    for finding in duplicate_findings(payments, references, settlements):
+        findings.append(finding)
+        for transaction_id in finding["transaction_ids"]:
+            review = by_transaction[transaction_id]
+            review.findings.append(finding)
+            if review.classification == "STRONG_MATCH":
+                review.classification = "NEEDS_REVIEW"
+
+    findings.extend(invoice_findings(invoices, matcher.settled, as_of))
     return dict(
         results=[review.result() for review in reviews],
         suggestions=[item for review in reviews for item in review.candidates],

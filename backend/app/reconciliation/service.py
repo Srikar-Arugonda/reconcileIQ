@@ -35,5 +35,5 @@ def run_reconciliation(engine: Engine) -> dict:
     return {
         "revision": str(revision),
         "as_of": as_of.isoformat(),
-        **reconcile(invoices, payments, settlements, rejections),
+        **reconcile(invoices, payments, settlements, rejections, as_of=as_of),
     }
