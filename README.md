@@ -25,7 +25,13 @@ Start the frontend in a second terminal.
 npm run dev --prefix frontend
 ```
 
-Open [ReconcileIQ](http://127.0.0.1:5173). The starter screen checks `/api/v1/health` through Vite's proxy to port 8000. [FastAPI docs](http://127.0.0.1:8000/docs) list available routes.
+Open [ReconcileIQ](http://127.0.0.1:5173). Vite forwards requests to the local API on port 8000. [FastAPI docs](http://127.0.0.1:8000/docs) list available routes.
+
+## Dashboard walkthrough
+
+1. Open **Imports** to upload separate invoice and payment CSVs, or choose **Load Demo Data**. Use an empty local database for the expected demo totals. Demo uploads add records to the current workspace and follow normal duplicate checks.
+2. Choose **Run reconciliation**. In **Review**, inspect the ranked evidence, select an invoice and confirm approval. You can also reject a suggestion, manually select an eligible invoice or undo a decision under **Reconciled**.
+3. Check **Overview**, **Invoices** and **Activity**. The demo starts at ₹54,700 invoiced and ₹28,700 received. Approving TXN-001 reconciles ₹12,500 and leaves ₹42,200 outstanding.
 
 ## Import CSV files
 
@@ -59,6 +65,7 @@ Use the [review endpoints](specs/04-api-contract.md#review-actions) in FastAPI's
 - `backend/app/csv_validation.py` validates rows. `backend/app/ingestion.py` classifies duplicates and commits the batch with its audit event.
 - `backend/app/reconciliation/` reads one database snapshot and scores candidates using the [F02 rules](specs/features/F02-reconciliation-engine.md).
 - `backend/app/review_routes.py` exposes record and decision endpoints. `backend/app/review.py` enforces eligibility and commits each decision with its audit event.
+- `backend/app/reporting.py` derives dashboard totals and reads activity history.
 - `backend/tests/` uses temporary SQLite files for API and persistence tests.
 - `frontend/src/` contains React components and Tailwind styles. `frontend/vite.config.ts` configures the development server.
 - `specs/` contains requirements, architecture and feature acceptance criteria.
@@ -74,3 +81,7 @@ curl --fail http://127.0.0.1:5173/api/v1/health
 ```
 
 The expected response is `{"status":"ok","database":"connected"}`.
+
+### Browser tests
+
+Run `npm run test:e2e --prefix frontend` after installing the locked dependencies. The suite uses system Chromium at `/usr/bin/chromium` when available. Otherwise run `npx playwright install chromium` from `frontend/` first. Leave ports 5174 and 8011 free. Playwright starts Vite and an isolated backend with a fresh test database for each scenario.

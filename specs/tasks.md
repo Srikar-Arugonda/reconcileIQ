@@ -73,7 +73,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 - **Automate** selecting either ambiguous candidate, unsuggested manual approval, stale inputs, duplicate clicks, both directions of concurrent allocation using independent connections, and injected audit failure.
 - **Verify** one winning settlement and event survive a race, reimport and rerun. A failed write leaves both records open.
 
-### [ ] T06 — Calculate authoritative totals and invoice states
+### [x] T06 — Calculate authoritative totals and invoice states
 
 **Depends on** T05. [F05](features/F05-dashboard.md) F05-AC02, F05-AC03, F05-AC07 · [F03](features/F03-discrepancy-detection.md) F03-AC07, F03-AC08.
 
@@ -81,7 +81,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 - **Automate** empty data, excess receipts, duplicate flags, due yesterday/today, paid invoices, large amounts and both balance identities. Suggestions leave all monetary totals unchanged.
 - **Verify** initial invoiced/received totals are ₹54,700/₹28,700. Approving TXN-001 yields ₹12,500 reconciled, ₹42,200 outstanding, ₹16,200 unallocated and three pending payments.
 
-### [ ] T07 — Deliver the first working browser workflow
+### [x] T07 — Deliver the first working browser workflow
 
 **Depends on** T06. [F05](features/F05-dashboard.md) F05-AC01, F05-AC02, F05-AC03, F05-AC04, F05-AC05, F05-AC06, F05-AC07 · [F04](features/F04-review-and-approval.md) F04-AC02.
 
@@ -89,7 +89,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 - **Automate** a browser smoke test against the local backend for upload → run → inspect → approve → refresh. Cover empty/loading states, validation errors, duplicate clicks and stale conflicts. Document frontend and smoke-test commands.
 - **Verify** complete the flow without terminal interaction after startup. Reload demo data and confirm T06 totals, paid invoice link and preserved approval. Never reset existing records.
 
-### [ ] T08 — Complete discrepancy detection and presentation
+### [x] T08 — Complete discrepancy detection and presentation
 
 **Depends on** T07. [F03](features/F03-discrepancy-detection.md) F03-AC02, F03-AC03, F03-AC04, F03-AC05, F03-AC06, F03-AC07, F03-AC08, F03-AC09 · [F05](features/F05-dashboard.md) F05-AC04.
 
@@ -97,7 +97,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 - **Automate** ₹9,000 and ₹11,000 against an explicitly referenced ₹10,000 invoice, weak evidence, pre-invoice payments, identical payer details across IDs, multiple references and a second payment after approval.
 - **Verify** each difference is ₹1,000 in the correct direction. The invoice stays fully outstanding for either mismatch. All distinct receipts remain counted.
 
-### [ ] T09 — Reject, reconsider and undo
+### [x] T09 — Reject, reconsider and undo
 
 **Depends on** T08. [F04](features/F04-review-and-approval.md) F04-AC04, F04-AC06, F04-AC07, F04-AC08 · [F02](features/F02-reconciliation-engine.md) F02-AC08 · [F06](features/F06-audit-trail.md) F06-AC03, F06-AC04, F06-AC08 · [F05](features/F05-dashboard.md) F05-AC03.
 
@@ -109,7 +109,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 
 **Depends on** T09. [F06](features/F06-audit-trail.md) F06-AC01, F06-AC02, F06-AC03, F06-AC04, F06-AC05, F06-AC06, F06-AC07, F06-AC08 · [F05](features/F05-dashboard.md) F05-AC08.
 
-- Implement read-only `GET /audit-events` and an activity table with import outcomes, counts, decision details and preserved evidence. Resolve historical IDs independently of current status.
+- FR-05 provides the read-only `GET /audit-events` endpoint and activity view. Verify historical evidence and ordering against all F06 criteria.
 - **Automate** tied timestamps, restart ordering, rejected and duplicate-only imports, optional notes, reversal followed by reapproval, failed writes and repeated requests.
 - **Verify** every committed decision appears once. Earlier evidence survives recomputation. Failed approvals and suggestions never appear as completed actions.
 

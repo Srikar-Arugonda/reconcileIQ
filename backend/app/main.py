@@ -13,6 +13,7 @@ from .csv_validation import Dataset
 from .database import DEFAULT_DATABASE, check_database, create_database
 from .ingestion import ImportFailure, import_csv
 from .reconciliation.service import run_reconciliation
+from .reporting import audit_events, dashboard
 from .review import ReviewError
 from .review_routes import review_router
 from .schema import initialize_schema
@@ -57,6 +58,14 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
         if isinstance(error, OperationalError) and "locked" in str(error.orig):
             return request_error(503, "DATABASE_BUSY", "Database busy. Refresh before retrying.")
         return request_error(503, "STORAGE_UNAVAILABLE", "Database unavailable. Refresh before retrying.")
+
+    @app.get("/api/v1/dashboard")
+    def get_dashboard():
+        return dashboard(engine)
+
+    @app.get("/api/v1/audit-events")
+    def get_activity():
+        return audit_events(engine)
 
     @app.get("/api/v1/health")
     def health() -> dict[str, str]:

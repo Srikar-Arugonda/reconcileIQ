@@ -1,0 +1,6 @@
+invoice_id,customer_name,invoice_date,due_date,amount
+INV-001,Acme Technologies,2026-12-01,2026-12-05,12500.00
+INV-002,GreenLeaf Solutions,2026-12-01,2026-12-07,8200.00
+INV-003,Nova Systems,2026-12-01,2026-12-08,5000.00
+INV-004,Nova Systems,2026-12-01,2026-12-09,5000.00
+INV-005,BlueSky Digital,2026-12-01,2026-12-10,24000.00

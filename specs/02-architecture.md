@@ -24,11 +24,18 @@ ReconcileIQ runs locally as a modular monolith. The React frontend calls one Fas
 | [backend/app/reconciliation/](../backend/app/reconciliation/) | Snapshot loading, reference extraction, scoring, classification and competing-payment detection |
 | [backend/app/review_routes.py](../backend/app/review_routes.py) | Request validation and review API routes |
 | [backend/app/review.py](../backend/app/review.py) | Read snapshots, eligibility checks, settlement and rejection transactions, and decision events |
+| [backend/app/reporting.py](../backend/app/reporting.py) | Financial summaries and chronological activity reads |
 | [backend/app/database.py](../backend/app/database.py) | SQLAlchemy engine, SQLite connection checks and foreign key enforcement |
 | [backend/app/schema.py](../backend/app/schema.py) | Startup creation of tables, constraints and immutability triggers |
 | [backend/app/reconciliation/discrepancies.py](../backend/app/reconciliation/discrepancies.py) | Cross-payment duplicate evidence and date-based invoice findings |
 | [backend/tests/](../backend/tests/) | Unit tests for matching and discrepancies, plus API, persistence and concurrent review tests using isolated SQLite files |
-| [frontend/src/](../frontend/src/) | React entry point, connection status screen and Tailwind styles |
+| [frontend/src/App.tsx](../frontend/src/App.tsx) | Navigation, refresh, demo uploads and decision lifecycle |
+| [frontend/src/api.ts](../frontend/src/api.ts) | Typed API calls and cross-request revision checks |
+| [frontend/src/Overview.tsx](../frontend/src/Overview.tsx) | Financial metrics, payment classifications, invoice list and activity |
+| [frontend/src/Imports.tsx](../frontend/src/Imports.tsx) | CSV upload forms, validation feedback and import history |
+| [frontend/src/Review.tsx](../frontend/src/Review.tsx) | Filtered payments, match evidence, manual selection and decision confirmations |
+| [frontend/tests/](../frontend/tests/) | Playwright tests using a dedicated API process and database per test |
+| [sample_data/](../sample_data/) | Synthetic CSVs bundled with the frontend for the demo workflow |
 | [frontend/vite.config.ts](../frontend/vite.config.ts) | Local development server and API proxy |
 | [specs/features/](features/) | Feature behavior and acceptance criteria for the [implementation plan](tasks.md) |
 
@@ -44,8 +51,8 @@ The [requirements](01-requirements.md) define the business rules. Each row descr
 | [FR-02 Transaction matching](features/F02-reconciliation-engine.md) | Implemented in backend | Read a consistent snapshot of invoices, payments, active settlements and rejected pairs. A pure engine ranks exact-amount candidates, explains scores and checks competing claims across payments. Runs are read-only. |
 | [FR-03 Discrepancy detection](features/F03-discrepancy-detection.md) | Implemented in backend | Combine F02 matching evidence with cross-payment comparisons and invoice due dates. Return current findings and one primary classification per payment. F05 owns display and dashboard aggregation. |
 | [FR-04 Manual review](features/F04-review-and-approval.md) | Implemented in backend | Recheck current eligibility on approval, rejection or reversal. Enforce one active settlement per side and equal amounts in SQLite. Commit each decision with its audit event. |
-| [FR-05 Dashboard](features/F05-dashboard.md) | Planned | Reporting derives totals from accepted records and active settlements. React displays server results, collects uploads and review choices, and refreshes after changes. |
-| [FR-06 Audit history](features/F06-audit-trail.md) | Partial | Imports and review decisions have persistent events. The activity endpoint and view are planned. Each service writes its event in the same transaction as the corresponding change. |
+| [FR-05 Dashboard](features/F05-dashboard.md) | Implemented | Reporting derives totals from accepted records and active settlements. React displays server results, collects uploads and review choices, and refreshes after changes. |
+| [FR-06 Audit history](features/F06-audit-trail.md) | Activity available | FR-05 uses the read-only event feed for import history and decision activity. Each service writes its event in the same transaction as the corresponding change. |
 
 ## Implemented API routes
 
@@ -56,6 +63,8 @@ Vite forwards `/api` from `127.0.0.1:5173` to FastAPI on `127.0.0.1:8000`. FastA
 | `GET /api/v1/health` | No body | `200` with API and SQLite status, or `503` if the database check fails |
 | `POST /api/v1/imports` | Multipart form with one `dataset` (`invoices` or `payments`) and one CSV `file` | `201` with revision, import ID, filename, dataset, outcome and counts, including duplicate-only uploads. Invalid CSVs return `422` with errors and zero inserted rows. |
 | `POST /api/v1/reconciliations` | Empty JSON object `{}` | `200` with snapshot revision, business date, results, ranked suggestions and payment and invoice findings. Invalid requests return `422`. Database read failures return `503`. |
+| `GET /api/v1/dashboard` | No body | Seven financial and review metrics, currency, classification counts, revision and business date |
+| `GET /api/v1/audit-events` | No body | Newest-first committed activity, including import outcomes, decision references and historical evidence |
 | `GET /api/v1/invoices` | No body | Invoice details, active settlement IDs, overdue flags and business date |
 | `GET /api/v1/payments` | No body | Original payment details and active settlement IDs |
 | `GET /api/v1/settlements` | No body | Active and reversed settlements in ID order |
@@ -96,6 +105,14 @@ Each collection read returns its snapshot revision. Match the invoice and paymen
 4. Commit the change and its event together. Audit failure rolls back the change. An approval preserves its mode and available scoring evidence. Rejection and reversal preserve optional notes. A retry of an applied action returns existing state without another event.
 
 Startup extends existing audit tables in one schema transaction, preserving import events and their IDs. Unique indexes prevent repeated approval and reversal events for a settlement.
+
+## Dashboard and browser workflow
+
+The dashboard reads one reconciliation snapshot. It sums integer paise in Python across accepted invoices, accepted payments and active allocations. Outstanding equals invoiced minus reconciled. Unreconciled receipts equal received minus reconciled. Counts use one primary classification per payment. The browser formats paise strings with integer arithmetic and Indian digit grouping.
+
+The React workspace loads dashboard, invoices, payments, settlements, reconciliation and activity together. It displays them only when all revisions agree and the business dates match. Read retries are bounded. After a conflict the workspace refreshes before accepting another decision. The browser never automatically resubmits a financial action.
+
+Demo loading submits the two bundled CSVs to the ordinary import endpoint. Each file has its own transaction and outcome. The activity feed resolves immutable import and settlement references, ordering events by descending UTC timestamp and event ID. The Imports view filters that feed to show past batches.
 
 ## Design Constraints
 

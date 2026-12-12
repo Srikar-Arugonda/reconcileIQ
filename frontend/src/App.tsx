@@ -1,49 +1,138 @@
-import { useEffect, useState } from 'react'
+import {useEffect, useRef, useState} from 'react'
+import {
+  Activity, ArrowRight, CalendarDays, CheckCheck, CircleAlert, CircleCheck,
+  FileText, FolderUp, LayoutDashboard, LoaderCircle, RefreshCw, X,
+} from 'lucide-react'
+import {demo, loadWorkspace, post, request, upload, type Dataset, type UploadResult, type Workspace} from './api'
+import {dateLabel} from './format'
+import {ActivityList, Invoices, Overview} from './Overview'
+import Imports from './Imports'
+import Review, {type Decision} from './Review'
 
-const messages = {
-  checking: 'Checking the local connection…',
-  connected: 'API and SQLite connected',
-  unavailable: 'Connection failed. Check that the backend is running.',
-}
+const navigation = {Overview: LayoutDashboard, Imports: FolderUp, Review: CheckCheck, Invoices: FileText, Activity}
+export type Page = keyof typeof navigation
 
 export default function App() {
-  const [status, setStatus] = useState<keyof typeof messages>('checking')
+  const [page, setPage] = useState<Page>('Overview')
+  const [data, setData] = useState<Workspace>()
+  const [busy, setBusy] = useState(true)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const [uploads, setUploads] = useState<UploadResult[]>([])
+  const running = useRef(false)
 
-  useEffect(() => {
-    if (status !== 'checking') return
-    const controller = new AbortController()
-
-    async function checkConnection() {
-      try {
-        const response = await fetch('/api/v1/health', { signal: controller.signal })
-        if (!response.ok) throw new Error('Health check failed')
-        const health = await response.json()
-        setStatus(health.status === 'ok' && health.database === 'connected'
-          ? 'connected'
-          : 'unavailable')
-      } catch {
-        if (!controller.signal.aborted) setStatus('unavailable')
-      }
+  async function refresh(action?: () => Promise<string>) {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    setNotice('')
+    setError('')
+    let failure = ''
+    try {
+      if (action) setNotice(await action())
+    } catch (reason) {
+      failure = reason instanceof Error ? reason.message : 'Action failed.'
     }
+    try {
+      setData(await loadWorkspace())
+    } catch (reason) {
+      setData(undefined)
+      failure += ' ' + (reason instanceof Error ? reason.message : 'Could not refresh records.')
+    } finally {
+      setError(failure.trim())
+      running.current = false
+      setBusy(false)
+    }
+  }
 
-    void checkConnection()
-    return () => controller.abort()
-  }, [status])
+  useEffect(() => { void refresh() }, [])
 
-  return (
-    <main className="grid min-h-screen place-items-center bg-slate-50 p-6 text-slate-950">
-      <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <h1 className="text-3xl font-semibold tracking-tight">Reconcile<span className="text-teal-700">IQ</span></h1>
-        <p role="status" className="mt-4 text-slate-600">{messages[status]}</p>
-        {status === 'unavailable' && (
-          <button
-            className="mt-5 rounded-lg bg-teal-800 px-4 py-2 text-white hover:bg-teal-900"
-            onClick={() => setStatus('checking')}
-          >
-            Retry connection
+  function importFiles(files: [Dataset, File][]) {
+    setUploads([])
+    void refresh(async () => {
+      const results: UploadResult[] = []
+      for (const [dataset, file] of files) {
+        const result = await upload(dataset, file)
+        results.push(result)
+        setUploads([...results])
+      }
+      if (results.some(result => result.error)) {
+        setPage('Imports')
+        throw new Error('Check the import results below. Each file is processed separately.')
+      }
+      return results.map(r => r.filename + ' · ' + r.counts.imported + ' imported, ' +
+        r.counts.duplicate + (r.counts.duplicate === 1 ? ' duplicate skipped' : ' duplicates skipped')).join(' / ')
+    })
+  }
+
+  function loadDemo() {
+    if (window.confirm('Import demo records into this workspace? Use an empty database to reproduce the example totals. Existing records will be kept.')) {
+      importFiles([['invoices', demo.invoices], ['payments', demo.payments]])
+    }
+  }
+
+  function decide(decision: Decision) {
+    void refresh(async () => {
+      await request(decision.path, post(decision.body))
+      return decision.message
+    })
+  }
+
+  function run() {
+    void refresh(async () => {
+      setPage('Review')
+      return 'Reconciliation refreshed. Review the results below.'
+    })
+  }
+
+  return <>
+    <header>
+      <div className="wrap bar">
+        <button className="brand" onClick={() => setPage('Overview')}>
+          <span><CheckCheck size={24} strokeWidth={2.6}/></span>ReconcileIQ
+        </button>
+        <nav aria-label="Main">
+          {(Object.keys(navigation) as Page[]).map(name => {
+            const Icon = navigation[name]
+            return <button key={name} onClick={() => {setPage(name); setNotice('')}}
+              aria-current={page === name ? 'page' : undefined}><Icon size={17}/>{name}</button>
+          })}
+        </nav>
+        <span className="local"><i/>Local workspace</span>
+      </div>
+    </header>
+    <main className="wrap" aria-busy={busy}>
+      <div className="heading">
+        <div>
+          <h1>{page}</h1>
+          {data && <div className="date"><CalendarDays size={15}/>As of {dateLabel(data.summary.as_of)}</div>}
+        </div>
+        <div className="actions">
+          <button className="btn" disabled={busy} onClick={() => refresh()} aria-label="Refresh workspace">
+            <RefreshCw size={16} className={busy ? 'animate-spin' : ''}/>
           </button>
-        )}
-      </section>
+          {page === 'Overview' && data && (data.payments.length > 0 || data.invoices.length > 0) && <button className="btn" onClick={() => setPage('Imports')}><FolderUp size={17}/>Import CSV</button>}
+          {data && ['Overview','Imports','Review'].includes(page) &&
+            <button className="btn primary" disabled={busy || !data.payments.length} onClick={run}>
+              Run reconciliation<ArrowRight size={16}/>
+            </button>}
+        </div>
+      </div>
+      {busy && <div role="status" className="notice"><LoaderCircle className="animate-spin" size={16}/>Updating workspace…</div>}
+      {!busy && (error || notice) && <div className={'notice ' + (error ? 'error' : '')} role={error ? 'alert' : 'status'}>
+        {error ? <CircleAlert size={18}/> : <CircleCheck size={18}/>}
+        <span>{error || notice}</span>
+        {!data && <button className="btn" onClick={() => refresh()}>Retry</button>}
+        {data && <button aria-label="Dismiss" onClick={() => {setNotice(''); setError('')}}><X size={16}/></button>}
+      </div>}
+      {data && <fieldset disabled={busy}>
+        {page === 'Overview' && <Overview data={data} go={setPage} loadDemo={loadDemo}/>}
+        {page === 'Imports' && <Imports events={data.events} results={uploads} loadDemo={loadDemo}
+          submit={(dataset, file) => importFiles([[dataset, file]])}/>}
+        {page === 'Review' && <Review data={data} decide={decide}/>}
+        {page === 'Invoices' && <Invoices data={data}/>}
+        {page === 'Activity' && <section className="panel"><h2>Activity history</h2><ActivityList events={data.events}/></section>}
+      </fieldset>}
     </main>
-  )
+  </>
 }
