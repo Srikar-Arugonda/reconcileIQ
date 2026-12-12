@@ -22,10 +22,12 @@ ReconcileIQ runs locally as a modular monolith. The React frontend calls one Fas
 | [backend/app/csv_validation.py](../backend/app/csv_validation.py) | CSV parsing, normalization and row validation without database access |
 | [backend/app/ingestion.py](../backend/app/ingestion.py) | Duplicate and conflict detection, batch transactions and import audit events |
 | [backend/app/reconciliation/](../backend/app/reconciliation/) | Snapshot loading, reference extraction, scoring, classification and competing-payment detection |
+| [backend/app/review_routes.py](../backend/app/review_routes.py) | Request validation and review API routes |
+| [backend/app/review.py](../backend/app/review.py) | Read snapshots, eligibility checks, settlement and rejection transactions, and decision events |
 | [backend/app/database.py](../backend/app/database.py) | SQLAlchemy engine, SQLite connection checks and foreign key enforcement |
 | [backend/app/schema.py](../backend/app/schema.py) | Startup creation of tables, constraints and immutability triggers |
 | [backend/app/reconciliation/discrepancies.py](../backend/app/reconciliation/discrepancies.py) | Cross-payment duplicate evidence and date-based invoice findings |
-| [backend/tests/](../backend/tests/) | Unit tests for matching and discrepancies, plus API and persistence tests using isolated SQLite files |
+| [backend/tests/](../backend/tests/) | Unit tests for matching and discrepancies, plus API, persistence and concurrent review tests using isolated SQLite files |
 | [frontend/src/](../frontend/src/) | React entry point, connection status screen and Tailwind styles |
 | [frontend/vite.config.ts](../frontend/vite.config.ts) | Local development server and API proxy |
 | [specs/features/](features/) | Feature behavior and acceptance criteria for the [implementation plan](tasks.md) |
@@ -41,9 +43,9 @@ The [requirements](01-requirements.md) define the business rules. Each row descr
 | [FR-01 Data ingestion](features/F01-data-ingestion.md) | Implemented in backend | Validate one CSV, compare normalized records by source ID and commit the batch with its audit event. |
 | [FR-02 Transaction matching](features/F02-reconciliation-engine.md) | Implemented in backend | Read a consistent snapshot of invoices, payments, active settlements and rejected pairs. A pure engine ranks exact-amount candidates, explains scores and checks competing claims across payments. Runs are read-only. |
 | [FR-03 Discrepancy detection](features/F03-discrepancy-detection.md) | Implemented in backend | Combine F02 matching evidence with cross-payment comparisons and invoice due dates. Return current findings and one primary classification per payment. F05 owns display and dashboard aggregation. |
-| [FR-04 Manual review](features/F04-review-and-approval.md) | Planned | Recheck current eligibility on approval, rejection or reversal. Enforce one active settlement per side and equal amounts in SQLite. Commit each decision with its audit event. |
+| [FR-04 Manual review](features/F04-review-and-approval.md) | Implemented in backend | Recheck current eligibility on approval, rejection or reversal. Enforce one active settlement per side and equal amounts in SQLite. Commit each decision with its audit event. |
 | [FR-05 Dashboard](features/F05-dashboard.md) | Planned | Reporting derives totals from accepted records and active settlements. React displays server results, collects uploads and review choices, and refreshes after changes. |
-| [FR-06 Audit history](features/F06-audit-trail.md) | Partial | Ingestion records import outcomes today. Decision events and a read-only activity view are planned. Each service writes its event in the same transaction as the corresponding change. |
+| [FR-06 Audit history](features/F06-audit-trail.md) | Partial | Imports and review decisions have persistent events. The activity endpoint and view are planned. Each service writes its event in the same transaction as the corresponding change. |
 
 ## Implemented API routes
 
@@ -54,6 +56,12 @@ Vite forwards `/api` from `127.0.0.1:5173` to FastAPI on `127.0.0.1:8000`. FastA
 | `GET /api/v1/health` | No body | `200` with API and SQLite status, or `503` if the database check fails |
 | `POST /api/v1/imports` | Multipart form with one `dataset` (`invoices` or `payments`) and one CSV `file` | `201` with revision, import ID, filename, dataset, outcome and counts, including duplicate-only uploads. Invalid CSVs return `422` with errors and zero inserted rows. |
 | `POST /api/v1/reconciliations` | Empty JSON object `{}` | `200` with snapshot revision, business date, results, ranked suggestions and payment and invoice findings. Invalid requests return `422`. Database read failures return `503`. |
+| `GET /api/v1/invoices` | No body | Invoice details, active settlement IDs, overdue flags and business date |
+| `GET /api/v1/payments` | No body | Original payment details and active settlement IDs |
+| `GET /api/v1/settlements` | No body | Active and reversed settlements in ID order |
+| `POST /api/v1/settlements` | Payment and invoice IDs, revision and `suggested` or `manual` mode | `201` with settlement, or `200` for the same active pair |
+| `POST /api/v1/rejections` | Payment and invoice IDs, revision and optional note | `201` for a new rejection, `200` for an existing rejection |
+| `POST /api/v1/settlements/{settlement_id}/reversal` | Empty JSON object or optional note | `200` with the reversed settlement, including retries |
 
 Malformed import requests can return `415` or `422` before an import begins. Storage and audit failures return `500` or `503`. If the commit outcome is uncertain, the API reports `OUTCOME_UNKNOWN`.
 
@@ -77,6 +85,17 @@ Each run derives findings from the same snapshot as the recommendations. The eng
 Each payment appears once in `results`. A duplicate flag downgrades a strong recommendation to `NEEDS_REVIEW` while preserving higher-priority classifications. Shared findings list all related IDs. The engine combines evidence for identical groups and keeps partially overlapping groups separate.
 
 Every invoice without an active settlement receives `OUTSTANDING`. It also receives `OVERDUE` when its due date precedes the snapshot's `as_of` date. Invoice findings have an empty transaction list. A subsequent run observes imports, rejections, approvals and reversals without persisting flags or changing balances.
+
+## Review transaction
+
+Each collection read returns its snapshot revision. Match the invoice and payment details to the reconciliation response at that revision. Financial values come from source rows and active settlements. A reversed settlement remains visible in history and releases both source records.
+
+1. Recompute the selected candidate from the server snapshot before acquiring the writer lock. Approval and rejection use explicit source IDs. Manual approval also permits an unsuggested or previously rejected pair.
+2. Acquire `BEGIN IMMEDIATE` and check for an already applied action first. For a new approval or rejection, compare both the submitted revision and the scoring snapshot revision with the latest audit event ID. Return `409` for stale requests or conflicting allocations.
+3. Recheck the source records, exact amount and availability. Suggested approval and rejection require a current suggestion. Approval clears only the selected pair's rejection. Undo targets the original settlement ID and never reinstates a superseded rejection.
+4. Commit the change and its event together. Audit failure rolls back the change. An approval preserves its mode and available scoring evidence. Rejection and reversal preserve optional notes. A retry of an applied action returns existing state without another event.
+
+Startup extends existing audit tables in one schema transaction, preserving import events and their IDs. Unique indexes prevent repeated approval and reversal events for a settlement.
 
 ## Design Constraints
 

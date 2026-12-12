@@ -7,12 +7,14 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from .csv_validation import Dataset
 from .database import DEFAULT_DATABASE, check_database, create_database
 from .ingestion import ImportFailure, import_csv
 from .reconciliation.service import run_reconciliation
+from .review import ReviewError
+from .review_routes import review_router
 from .schema import initialize_schema
 
 
@@ -41,6 +43,21 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
 
     app = FastAPI(title="ReconcileIQ", lifespan=lifespan)
 
+    app.include_router(review_router(engine))
+
+    @app.exception_handler(ReviewError)
+    async def review_error(request: Request, error: ReviewError):
+        payload = {"error": {"code": error.code, "message": str(error), "details": []}}
+        if error.revision is not None:
+            payload["revision"] = error.revision
+        return JSONResponse(payload, status_code=error.status)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, error: SQLAlchemyError):
+        if isinstance(error, OperationalError) and "locked" in str(error.orig):
+            return request_error(503, "DATABASE_BUSY", "Database busy. Refresh before retrying.")
+        return request_error(503, "STORAGE_UNAVAILABLE", "Database unavailable. Refresh before retrying.")
+
     @app.get("/api/v1/health")
     def health() -> dict[str, str]:
         try:
@@ -53,6 +70,11 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
     async def invalid_request(request: Request, error: RequestValidationError):
         if request.url.path == "/api/v1/reconciliations":
             return request_error(422, "INVALID_REQUEST", "Send an empty JSON object.")
+        if request.url.path.startswith(("/api/v1/settlements", "/api/v1/rejections")):
+            details = [{"field": str(item["loc"][-1]), "message": item["msg"]} for item in error.errors()]
+            return JSONResponse({
+                "error": {"code": "INVALID_REQUEST", "message": "Invalid review request.", "details": details}
+            }, status_code=422)
         if request.url.path != "/api/v1/imports":
             return await request_validation_exception_handler(request, error)
         if request.headers.get("content-type", "").split(";")[0].lower() != "multipart/form-data":

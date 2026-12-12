@@ -1,6 +1,6 @@
 """SQLite tables for ingestion and reconciliation."""
 
-from sqlalchemy import Engine
+from sqlalchemy import Connection, Engine
 
 SCHEMA = (
     """
@@ -106,11 +106,53 @@ SCHEMA = (
 )
 
 
+def add_review_columns(db: Connection) -> None:
+    """Extend existing import histories without replacing their event IDs."""
+    existing = {row.name for row in db.exec_driver_sql("PRAGMA table_info(audit_events)")}
+    columns = {
+        "invoice_id": "TEXT REFERENCES invoices(invoice_id)",
+        "transaction_id": "TEXT REFERENCES payments(transaction_id)",
+        "settlement_id": "INTEGER REFERENCES settlements(settlement_id)",
+        "mode": "TEXT CHECK (mode IN ('suggested', 'manual'))",
+        "note": "TEXT",
+        "evidence": "TEXT CHECK (evidence IS NULL OR json_valid(evidence))",
+    }
+    for name, definition in columns.items():
+        if name not in existing:
+            db.exec_driver_sql(f"ALTER TABLE audit_events ADD COLUMN {name} {definition}")
+    db.exec_driver_sql("""
+        CREATE UNIQUE INDEX IF NOT EXISTS settlement_event_kind
+        ON audit_events(settlement_id, kind) WHERE settlement_id IS NOT NULL
+    """)
+    db.exec_driver_sql("""
+        CREATE TRIGGER IF NOT EXISTS validate_review_event
+        BEFORE INSERT ON audit_events
+        WHEN NEW.kind != 'import'
+        BEGIN
+            SELECT RAISE(ABORT, 'Invalid decision event')
+            WHERE NEW.import_id IS NOT NULL OR NOT (
+                (NEW.kind = 'reject' AND NEW.invoice_id IS NOT NULL
+                 AND NEW.transaction_id IS NOT NULL AND NEW.settlement_id IS NULL
+                 AND NEW.previous_state IS 'eligible' AND NEW.new_state = 'rejected')
+                OR
+                (NEW.kind IN ('approve', 'reverse') AND NEW.settlement_id IS NOT NULL
+                 AND NEW.invoice_id IS NULL AND NEW.transaction_id IS NULL
+                 AND ((NEW.kind = 'approve' AND NEW.mode IS NOT NULL
+                       AND (NEW.previous_state IS 'eligible' OR NEW.previous_state IS 'rejected')
+                       AND NEW.new_state = 'active')
+                      OR (NEW.kind = 'reverse' AND NEW.previous_state IS 'active'
+                          AND NEW.new_state = 'reversed')))
+            );
+        END
+    """)
+
+
 def initialize_schema(engine: Engine) -> None:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
         for statement in SCHEMA:
             db.exec_driver_sql(statement)
+        add_review_columns(db)
         for table in ("imports", "invoices", "payments", "audit_events"):
             for operation in ("UPDATE", "DELETE"):
                 db.exec_driver_sql(f"""

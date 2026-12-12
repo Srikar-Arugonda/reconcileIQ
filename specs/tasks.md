@@ -65,7 +65,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 - **Automate** token boundaries, multiple IDs, description-only and empty evidence, RapidFuzz normalization, score thresholds 60/90, inclusive 10-point ambiguity, ties, rejection filtering, settled references and input permutations.
 - **Verify** repeated demo runs yield one strong, one review, one ambiguous and one unmatched payment. No financial or audit writes occur.
 
-### [ ] T05 — Approve a selected pair safely
+### [x] T05 — Approve a selected pair safely
 
 **Depends on** T04. [F04](features/F04-review-and-approval.md) F04-AC01, F04-AC02, F04-AC03, F04-AC04, F04-AC05, F04-AC08, F04-AC09 · [F06](features/F06-audit-trail.md) F06-AC02, F06-AC03, F06-AC05 · [F01](features/F01-data-ingestion.md) F01-AC08.
 
@@ -101,7 +101,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 
 **Depends on** T08. [F04](features/F04-review-and-approval.md) F04-AC04, F04-AC06, F04-AC07, F04-AC08 · [F02](features/F02-reconciliation-engine.md) F02-AC08 · [F06](features/F06-audit-trail.md) F06-AC03, F06-AC04, F06-AC08 · [F05](features/F05-dashboard.md) F05-AC03.
 
-- Wire rejection and reversal endpoints and confirmations. Persist pair-specific suppression and decision events atomically. Manual approval clears only that pair's rejection. Recompute flags, queue and totals after each action.
+- Backend rejection and reversal actions are implemented with atomic audit events. Connect the F05 controls and confirmations to these endpoints. Manual approval clears only that pair's rejection. Recompute flags, queue and totals after each action.
 - **Automate** rejection across restart, fully rejected classification, competing alternatives, manual override, audit failure rollback, repeated undo and delayed reversal after reapproval.
 - **Verify** reject → rerun → manually approve → undo restores eligibility and original balances. The old settlement ID cannot reverse its replacement.
 
