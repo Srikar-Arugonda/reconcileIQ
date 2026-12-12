@@ -1,6 +1,6 @@
 # ReconcileIQ
 
-Local invoice and bank payment reconciliation. The current scaffold checks connectivity between React, FastAPI and SQLite. The [implementation plan](specs/tasks.md) tracks the financial features.
+Local invoice and bank payment reconciliation. The local API imports invoice and incoming payment CSVs into SQLite. The [implementation plan](specs/tasks.md) tracks the financial features.
 
 ## Setup
 
@@ -27,10 +27,22 @@ npm run dev --prefix frontend
 
 Open [ReconcileIQ](http://127.0.0.1:5173). The starter screen checks `/api/v1/health` through Vite's proxy to port 8000. [FastAPI docs](http://127.0.0.1:8000/docs) list available routes.
 
+## Import CSV files
+
+Use the [F01 headers and examples](specs/features/F01-data-ingestion.md#inputs). Submit one UTF-8 file at a time through the FastAPI docs or curl. Replace the example paths with your own.
+
+```sh
+curl -F dataset=invoices -F file=@invoices.csv http://127.0.0.1:8000/api/v1/imports
+curl -F dataset=payments -F file=@payments.csv http://127.0.0.1:8000/api/v1/imports
+```
+
+A successful upload returns HTTP 201 with counts, including identical rows skipped. An invalid CSV returns HTTP 422 and inserts zero financial records. Correct the reported lines and resubmit the whole file. Empty and header-only files are rejected. Blank currency defaults to INR.
+
 ## Project structure
 
 - `backend/app/main.py` creates the FastAPI application and checks database access at startup.
-- `backend/app/database.py` opens the local `backend/reconcileiq.sqlite3` file, creating it on first startup. Each connection enforces foreign keys. Financial tables are planned in T02.
+- `backend/app/database.py` opens the local `backend/reconcileiq.sqlite3` file, creating it on first startup. Each connection enforces foreign keys. Startup initializes the ingestion tables in `backend/app/schema.py`.
+- `backend/app/csv_validation.py` validates rows. `backend/app/ingestion.py` classifies duplicates and commits the batch with its audit event.
 - `backend/tests/` uses temporary SQLite files for API and persistence tests.
 - `frontend/src/` contains React components and Tailwind styles. `frontend/vite.config.ts` configures the development server.
 - `specs/` contains requirements, architecture and feature acceptance criteria.
