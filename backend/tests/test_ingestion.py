@@ -128,20 +128,17 @@ def test_simultaneous_imports(client, path):
 def test_repeat_import_preserves_active_association(client, path):
     upload(client, INVOICE, "invoices")
     upload(client, PAYMENT)
-    # A test-only active link stands in for F04.
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
             PRAGMA foreign_keys = ON;
-            CREATE TABLE settlements (
-                invoice_id TEXT REFERENCES invoices(invoice_id),
-                transaction_id TEXT REFERENCES payments(transaction_id),
-                reversed_at TEXT
-            );
-            INSERT INTO settlements VALUES ('001', '001', NULL);
+            INSERT INTO settlements (invoice_id, transaction_id, amount_paise, approved_at)
+            VALUES ('001', '001', 1250099, '2026-01-10T00:00:00Z');
         """)
     for dataset, content in [("payments", PAYMENT), ("invoices", INVOICE)]:
         assert upload(client, content, dataset)["counts"]["imported"] == 0
-    assert query(path, "SELECT * FROM settlements") == [("001", "001", None)]
+    assert query(path, "SELECT * FROM settlements") == [
+        (1, "001", "001", 1250099, "2026-01-10T00:00:00Z", None)
+    ]
 
 
 def test_audit_failure_rolls_back_import(client, path):

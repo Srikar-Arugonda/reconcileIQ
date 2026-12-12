@@ -1,8 +1,8 @@
-"""SQLite tables required by CSV ingestion."""
+"""SQLite tables for ingestion and reconciliation."""
 
 from sqlalchemy import Engine
 
-TABLES = (
+SCHEMA = (
     """
     CREATE TABLE IF NOT EXISTS imports (
         import_id INTEGER PRIMARY KEY,
@@ -47,6 +47,51 @@ TABLES = (
     ) STRICT
     """,
     """
+    CREATE TABLE IF NOT EXISTS settlements (
+        settlement_id INTEGER PRIMARY KEY,
+        transaction_id TEXT NOT NULL,
+        invoice_id TEXT NOT NULL,
+        amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+        approved_at TEXT NOT NULL,
+        reversed_at TEXT,
+        FOREIGN KEY (transaction_id, amount_paise) REFERENCES payments(transaction_id, amount_paise),
+        FOREIGN KEY (invoice_id, amount_paise) REFERENCES invoices(invoice_id, amount_paise)
+    ) STRICT
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS active_invoice
+    ON settlements(invoice_id) WHERE reversed_at IS NULL
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS active_payment
+    ON settlements(transaction_id) WHERE reversed_at IS NULL
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS prevent_settlement_delete
+    BEFORE DELETE ON settlements
+    BEGIN
+        SELECT RAISE(ABORT, 'Preserve settlement history');
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS settlement_reversal_only
+    BEFORE UPDATE ON settlements
+    WHEN OLD.reversed_at IS NOT NULL OR NEW.reversed_at IS NULL
+        OR OLD.settlement_id != NEW.settlement_id OR OLD.transaction_id != NEW.transaction_id
+        OR OLD.invoice_id != NEW.invoice_id OR OLD.amount_paise != NEW.amount_paise
+        OR OLD.approved_at != NEW.approved_at
+    BEGIN
+        SELECT RAISE(ABORT, 'Only reversal is allowed');
+    END
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS rejections (
+        transaction_id TEXT NOT NULL REFERENCES payments(transaction_id),
+        invoice_id TEXT NOT NULL REFERENCES invoices(invoice_id),
+        PRIMARY KEY (transaction_id, invoice_id)
+    ) STRICT
+    """,
+    """
     CREATE TABLE IF NOT EXISTS audit_events (
         event_id INTEGER PRIMARY KEY,
         occurred_at TEXT NOT NULL,
@@ -64,7 +109,7 @@ TABLES = (
 def initialize_schema(engine: Engine) -> None:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        for statement in TABLES:
+        for statement in SCHEMA:
             db.exec_driver_sql(statement)
         for table in ("imports", "invoices", "payments", "audit_events"):
             for operation in ("UPDATE", "DELETE"):

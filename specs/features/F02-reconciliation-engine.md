@@ -31,7 +31,7 @@ For name comparison, prefer payer name and fall back to description. For missing
 ### 3. Generate candidates
 
 - If exactly one known invoice ID is referenced, consider that invoice first. If it is outstanding, has not been rejected for this payment, and the amount matches exactly, it is the only normal candidate. Do not fall back to an unrelated same-amount invoice when an explicit reference is rejected, settled or has an amount mismatch.
-- Without a known reference, consider outstanding invoices with exactly the same amount, excluding rejected pairs.
+- Without a known reference (including an unrecognized invoice ID), consider outstanding invoices with exactly the same amount, excluding rejected pairs.
 - Use F03 to classify explicit-reference mismatches, references to settled invoices and multiple referenced invoices. A weak name/amount coincidence alone should not establish an underpayment or overpayment.
 
 ### 4. Score each candidate
@@ -68,7 +68,7 @@ Return the breakdown of matching signals for each candidate: amount agreement, r
 
 ## Outputs
 
-For each bank transaction: ID, current reconciliation classification, suggested invoice ID if applicable, ranked candidates with score and score breakdown, and machine-readable reason codes with readable descriptions. Approved transactions show the confirmed association instead of a new recommendation.
+For each bank transaction: ID, current reconciliation classification, suggested invoice ID if applicable, ranked candidates with score and score breakdown, and machine-readable reason codes with readable descriptions. Ambiguous results retain all ranked candidates and return a null `suggested_invoice_id`. Approved transactions expose their active settlement ID.
 
 Suggestions may be recomputed from stored inputs on demand; they do not need to be stored as separate financial records. Results must reflect the latest imports and user decisions. The dashboard must distinguish suggestions from actual reconciliations.
 

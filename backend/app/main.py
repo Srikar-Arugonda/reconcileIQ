@@ -6,12 +6,18 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
 from .csv_validation import Dataset
 from .database import DEFAULT_DATABASE, check_database, create_database
 from .ingestion import ImportFailure, import_csv
+from .reconciliation.service import run_reconciliation
 from .schema import initialize_schema
+
+
+class ReconciliationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 def request_error(status: int, code: str, message: str) -> JSONResponse:
@@ -45,6 +51,8 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
+        if request.url.path == "/api/v1/reconciliations":
+            return request_error(422, "INVALID_REQUEST", "Send an empty JSON object.")
         if request.url.path != "/api/v1/imports":
             return await request_validation_exception_handler(request, error)
         if request.headers.get("content-type", "").split(";")[0].lower() != "multipart/form-data":
@@ -67,6 +75,13 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
                 "error": {"code": error.code, "message": str(error), "details": []},
             }, status_code=status)
         return JSONResponse(summary, status_code=422 if "error" in summary else 201)
+
+    @app.post("/api/v1/reconciliations")
+    def reconcile_payments(body: ReconciliationRequest):
+        try:
+            return run_reconciliation(engine)
+        except SQLAlchemyError:
+            return request_error(503, "STORAGE_UNAVAILABLE", "Cannot read reconciliation data.")
 
     return app
 

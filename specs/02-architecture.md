@@ -3,9 +3,7 @@
 
 ## Architecture Style
 
-Use a modular monolith with a separate frontend and backend.
-
-I want to keep the deployment and infrastructure simple while maintaining separation between business logic, API handlers and persistence.
+ReconcileIQ runs locally as a modular monolith. The React frontend calls one FastAPI backend backed by a single SQLite database. API handlers validate requests and translate responses. Backend services own business decisions and transaction boundaries.
 
 ## Technology Stack
 
@@ -16,14 +14,60 @@ I want to keep the deployment and infrastructure simple while maintaining separa
 - RapidFuzz for customer name similarity
 - Pytest for backend testing
 
-## Backend Modules
+## Current project structure
 
-- Import service
-- Reconciliation engine
-- Discrepancy detection
-- Review and approval service
-- Reporting service
-- Audit service
+| Path | Responsibility |
+| --- | --- |
+| [backend/app/main.py](../backend/app/main.py) | FastAPI application factory, startup checks, routes and request errors |
+| [backend/app/csv_validation.py](../backend/app/csv_validation.py) | CSV parsing, normalization and row validation without database access |
+| [backend/app/ingestion.py](../backend/app/ingestion.py) | Duplicate and conflict detection, batch transactions and import audit events |
+| [backend/app/reconciliation/](../backend/app/reconciliation/) | Snapshot loading, reference extraction, scoring, classification and competing-payment detection |
+| [backend/app/database.py](../backend/app/database.py) | SQLAlchemy engine, SQLite connection checks and foreign key enforcement |
+| [backend/app/schema.py](../backend/app/schema.py) | Startup creation of tables, constraints and immutability triggers |
+| [backend/tests/](../backend/tests/) | Foundation, ingestion and reconciliation tests using isolated SQLite files |
+| [frontend/src/](../frontend/src/) | React entry point, connection status screen and Tailwind styles |
+| [frontend/vite.config.ts](../frontend/vite.config.ts) | Local development server and API proxy |
+| [specs/features/](features/) | Feature behavior and acceptance criteria for the [implementation plan](tasks.md) |
+
+Python dependencies use `backend/pyproject.toml` and `uv.lock`. Frontend dependencies use `frontend/package.json` and `package-lock.json`. See the [README](../README.md) for setup and verification commands.
+
+## Architecture by functional requirement
+
+The [requirements](01-requirements.md) define the business rules. Each row describes the responsible module and its current implementation status.
+
+| Requirement | Status | Responsibility and data flow |
+| --- | --- | --- |
+| [FR-01 Data ingestion](features/F01-data-ingestion.md) | Implemented in backend | Validate one CSV, compare normalized records by source ID and commit the batch with its audit event. |
+| [FR-02 Transaction matching](features/F02-reconciliation-engine.md) | Implemented in backend | Read a consistent snapshot of invoices, payments, active settlements and rejected pairs. A pure engine ranks exact-amount candidates, explains scores and checks competing claims across payments. Runs are read-only. |
+| [FR-03 Discrepancy detection](features/F03-discrepancy-detection.md) | Partial | Matching reports ambiguous and competing claims, reference problems, amount differences, pre-invoice payments and unmatched payments. Duplicate-payment and invoice-status reporting remain planned. Multiple findings can apply to one payment. |
+| [FR-04 Manual review](features/F04-review-and-approval.md) | Planned | Recheck current eligibility on approval, rejection or reversal. Enforce one active settlement per side and equal amounts in SQLite. Commit each decision with its audit event. |
+| [FR-05 Dashboard](features/F05-dashboard.md) | Planned | Reporting derives totals from accepted records and active settlements. React displays server results, collects uploads and review choices, and refreshes after changes. |
+| [FR-06 Audit history](features/F06-audit-trail.md) | Partial | Ingestion records import outcomes today. Decision events and a read-only activity view are planned. Each service writes its event in the same transaction as the corresponding change. |
+
+## Implemented API routes
+
+Vite forwards `/api` from `127.0.0.1:5173` to FastAPI on `127.0.0.1:8000`. FastAPI exposes interactive documentation at `/docs`. The [API contract](04-api-contract.md) also describes planned endpoints.
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `GET /api/v1/health` | No body | `200` with API and SQLite status, or `503` if the database check fails |
+| `POST /api/v1/imports` | Multipart form with one `dataset` (`invoices` or `payments`) and one CSV `file` | `201` with revision, import ID, filename, dataset, outcome and counts, including duplicate-only uploads. Invalid CSVs return `422` with errors and zero inserted rows. |
+| `POST /api/v1/reconciliations` | Empty JSON object `{}` | `200` with snapshot revision, business date, results, ranked suggestions and findings. Invalid requests return `422`. Database read failures return `503`. |
+
+Malformed import requests can return `415` or `422` before an import begins. Storage and audit failures return `500` or `503`. If the commit outcome is uncertain, the API reports `OUTCOME_UNKNOWN`.
+
+## Persistence and import transaction
+
+Startup initializes `imports`, `invoices`, `payments`, `audit_events`, `settlements` and `rejections` in `backend/reconcileiq.sqlite3`. Composite foreign keys enforce equal amounts and partial unique indexes enforce one active settlement per invoice and payment. See the [data model](03-data-model.md).
+
+1. Parse and validate outside the write transaction. Convert decimal INR to integer paise.
+2. Acquire the SQLite writer lock with `BEGIN IMMEDIATE` before comparing IDs with stored records. Skip identical duplicates and flag conflicting IDs.
+3. Commit accepted rows, the import summary and one audit event together. A validation rejection commits only the summary and event.
+4. After a confirmed rollback, attempt to record a storage failure in a separate transaction. Report an audit failure if that write also fails.
+
+## Reconciliation snapshot
+
+The service reads the audit revision, source records, active settlements and rejected pairs in one explicit SQLite read transaction. It releases the connection before scoring. The engine indexes open invoices by integer paise, ranks plausible candidates and checks near-top claims across payments. Ambiguity leaves the suggested invoice ID null. The response reports the business date in `Asia/Kolkata`. Reconciliation runs write no records.
 
 ## Design Constraints
 

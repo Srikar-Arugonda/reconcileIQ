@@ -81,15 +81,13 @@ Invoice collections also include `as_of` at the top level for overdue evaluation
       {"name":"date","points":0,"reason":"21 days before the due date"}
     ]
   }],
-  "findings":[
-    {"code":"OUTSTANDING","invoice_ids":["001"],"transaction_ids":[],"reason":"No active settlement"}
-  ]
+  "findings":[]
 }
 ```
 
 Return one result per payment using [F02 classification precedence](features/F02-reconciliation-engine.md). Use null for no single recommendation. Reconciled payments include the active settlement ID. Return plausible suggestions ordered by transaction ID, descending score and invoice ID. Expose actual signal contributions, similarity and signed days from due date. Explain missing evidence. Ranking never settles a payment.
 
-Use [F03 codes](features/F03-discrepancy-detection.md#outputs) for findings and payment reason codes. Include all relevant invoice and transaction IDs and a readable reason. Multiple flags may overlap. For `UNDERPAYMENT` and `OVERPAYMENT` include `expected_paise`, `received_paise` and absolute `difference_paise`. Fully suppressed candidates yield `REJECTED` rather than `NO_ELIGIBLE_MATCH`.
+Use [F03 codes](features/F03-discrepancy-detection.md#outputs) for findings and payment reason codes. Include all relevant invoice and transaction IDs and a readable reason. Multiple flags may overlap. For `UNDERPAYMENT` and `OVERPAYMENT` include `expected_paise`, `received_paise` and absolute `difference_paise`. Fully suppressed candidates yield `REJECTED`. Ambiguous results return a null `suggested_invoice_id`. The F02 endpoint covers matching findings. Duplicate-payment and outstanding/overdue invoice reporting belong to the remaining F03 work.
 
 ## Review actions
 

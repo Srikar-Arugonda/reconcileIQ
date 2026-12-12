@@ -1,6 +1,6 @@
 # ReconcileIQ
 
-Local invoice and bank payment reconciliation. The local API imports invoice and incoming payment CSVs into SQLite. The [implementation plan](specs/tasks.md) tracks the financial features.
+Local invoice and bank payment reconciliation. The local API imports invoice and incoming payment CSVs into SQLite and generates explainable match recommendations. The [implementation plan](specs/tasks.md) tracks the financial features.
 
 ## Setup
 
@@ -38,11 +38,22 @@ curl -F dataset=payments -F file=@payments.csv http://127.0.0.1:8000/api/v1/impo
 
 A successful upload returns HTTP 201 with counts, including identical rows skipped. An invalid CSV returns HTTP 422 and inserts zero financial records. Correct the reported lines and resubmit the whole file. Empty and header-only files are rejected. Blank currency defaults to INR.
 
+## Run reconciliation
+
+After importing records, request a fresh review snapshot.
+
+```sh
+curl -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8000/api/v1/reconciliations
+```
+
+The response includes one classification per payment, ranked suggestions and review findings. Ambiguous results have a null suggested invoice ID. Runs leave financial records and audit history unchanged.
+
 ## Project structure
 
 - `backend/app/main.py` creates the FastAPI application and checks database access at startup.
-- `backend/app/database.py` opens the local `backend/reconcileiq.sqlite3` file, creating it on first startup. Each connection enforces foreign keys. Startup initializes the ingestion tables in `backend/app/schema.py`.
+- `backend/app/database.py` opens the local `backend/reconcileiq.sqlite3` file, creating it on first startup. Each connection enforces foreign keys. Startup initializes the database tables in `backend/app/schema.py`.
 - `backend/app/csv_validation.py` validates rows. `backend/app/ingestion.py` classifies duplicates and commits the batch with its audit event.
+- `backend/app/reconciliation/` reads one database snapshot and scores candidates using the [F02 rules](specs/features/F02-reconciliation-engine.md).
 - `backend/tests/` uses temporary SQLite files for API and persistence tests.
 - `frontend/src/` contains React components and Tailwind styles. `frontend/vite.config.ts` configures the development server.
 - `specs/` contains requirements, architecture and feature acceptance criteria.

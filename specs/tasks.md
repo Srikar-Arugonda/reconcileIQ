@@ -57,9 +57,9 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 - **Automate** BOM, quoting, blank rows, malformed headers, leading zeros, invalid dates, missing optional fields, currency, precision, duplicates and conflicts within/across files. Inject a write failure and verify rollback.
 - **Verify** a mixed file returns 422 with row numbers, zero inserts and one rejection event. Correct it, reimport twice and restart. Check stable balances and a separate event per attempt.
 
-### [ ] T04 — Generate explainable recommendations and review flags
+### [x] T04 — Generate explainable recommendations and review flags
 
-**Depends on** T03. [F02](features/F02-reconciliation-engine.md) F02-AC01, F02-AC02, F02-AC03, F02-AC04, F02-AC05, F02-AC06, F02-AC07, F02-AC08, F02-AC09 · [F03](features/F03-discrepancy-detection.md) F03-AC01, F03-AC02, F03-AC06, F03-AC09.
+**Depends on** T03 import persistence and the T02 decision tables. [F02](features/F02-reconciliation-engine.md) F02-AC01, F02-AC02, F02-AC03, F02-AC04, F02-AC05, F02-AC06, F02-AC07, F02-AC08, F02-AC09 · [F03](features/F03-discrepancy-detection.md) F03-AC01, F03-AC02, F03-AC06, F03-AC09.
 
 - Implement pure F02 scoring and a second pass for competing claims. Use fixture decisions before review writes exist. Expose read-only computation through `POST /reconciliations`. Block fallback on explicit-reference issues. Present ranked evidence without settling anything.
 - **Automate** token boundaries, multiple IDs, description-only and empty evidence, RapidFuzz normalization, score thresholds 60/90, inclusive 10-point ambiguity, ties, rejection filtering, settled references and input permutations.
