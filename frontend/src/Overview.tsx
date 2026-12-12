@@ -13,7 +13,26 @@ const actions = {
   reverse: ['Approval reversed', Undo2],
 } as const
 
-export function ActivityList({events}: {events: Activity[]}) {
+function EventDetails({event}: {event: Activity}) {
+  const counts = event.import?.counts
+  return <details className="mt-2 text-sm">
+    <summary className="cursor-pointer text-teal-800">Event details</summary>
+    <p>Event #{event.event_id} · {event.actor} · {event.occurred_at}</p>
+    <p>{event.previous_state && readable(event.previous_state) + ' → '}{readable(event.new_state)}</p>
+    {counts && <p>{counts.total ?? '—'} rows · {counts.valid ?? '—'} valid</p>}
+    {event.evidence && <>
+      <strong>Evidence at approval</strong>
+      <ul>{event.evidence.signals.map(signal =>
+        <li key={signal.name} className="signal">
+          {signal.reason} · +{Number(signal.points.toFixed(2))}
+        </li>
+      )}</ul>
+    </>}
+    {event.kind === 'approve' && !event.evidence && <p>No score recorded for this approval.</p>}
+  </details>
+}
+
+export function ActivityList({events, detailed = false}: {events: Activity[]; detailed?: boolean}) {
   if (!events.length) return <div className="empty"><History/>No activity yet</div>
   return <ul className="history">{events.map(event => {
     const [label, Icon] = actions[event.kind]
@@ -29,9 +48,11 @@ export function ActivityList({events}: {events: Activity[]}) {
           <p>{c.imported} imported · {c.duplicate ?? '—'} skipped · {c.invalid ?? '—'} invalid · {c.conflict ?? '—'} conflicts</p>
         </> : <>
           <p>{event.transaction_id} → {event.invoice_id} {event.amount_paise && ' · ' + money(event.amount_paise)}</p>
+          {event.settlement_id && <p>Settlement #{event.settlement_id}</p>}
           {event.note && <p>{event.note}</p>}
           {event.mode && <p>{readable(event.mode)}{event.evidence && ' · Score ' + event.evidence.score.toFixed(1)}</p>}
         </>}
+        {detailed && <EventDetails event={event}/>}
       </div>
       <time dateTime={event.occurred_at}>{time.toLocaleString('en-GB', {
         day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit',

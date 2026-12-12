@@ -24,7 +24,8 @@ ReconcileIQ runs locally as a modular monolith. The React frontend calls one Fas
 | [backend/app/reconciliation/](../backend/app/reconciliation/) | Snapshot loading, reference extraction, scoring, classification and competing-payment detection |
 | [backend/app/review_routes.py](../backend/app/review_routes.py) | Request validation and review API routes |
 | [backend/app/review.py](../backend/app/review.py) | Read snapshots, eligibility checks, settlement and rejection transactions, and decision events |
-| [backend/app/reporting.py](../backend/app/reporting.py) | Financial summaries and chronological activity reads |
+| [backend/app/reporting.py](../backend/app/reporting.py) | Financial summaries and classification counts |
+| [backend/app/audit.py](../backend/app/audit.py) | Shared event writer, snapshot revision and read-only activity history |
 | [backend/app/database.py](../backend/app/database.py) | SQLAlchemy engine, SQLite connection checks and foreign key enforcement |
 | [backend/app/schema.py](../backend/app/schema.py) | Startup creation of tables, constraints and immutability triggers |
 | [backend/app/reconciliation/discrepancies.py](../backend/app/reconciliation/discrepancies.py) | Cross-payment duplicate evidence and date-based invoice findings |
@@ -52,7 +53,7 @@ The [requirements](01-requirements.md) define the business rules. Each row descr
 | [FR-03 Discrepancy detection](features/F03-discrepancy-detection.md) | Implemented in backend | Combine F02 matching evidence with cross-payment comparisons and invoice due dates. Return current findings and one primary classification per payment. F05 owns display and dashboard aggregation. |
 | [FR-04 Manual review](features/F04-review-and-approval.md) | Implemented in backend | Recheck current eligibility on approval, rejection or reversal. Enforce one active settlement per side and equal amounts in SQLite. Commit each decision with its audit event. |
 | [FR-05 Dashboard](features/F05-dashboard.md) | Implemented | Reporting derives totals from accepted records and active settlements. React displays server results, collects uploads and review choices, and refreshes after changes. |
-| [FR-06 Audit history](features/F06-audit-trail.md) | Activity available | FR-05 uses the read-only event feed for import history and decision activity. Each service writes its event in the same transaction as the corresponding change. |
+| [FR-06 Audit history](features/F06-audit-trail.md) | Implemented | Imports and review decisions append events atomically. Activity exposes the original decision evidence, identifiers and state transitions. |
 
 ## Implemented API routes
 
@@ -105,6 +106,14 @@ Each collection read returns its snapshot revision. Match the invoice and paymen
 4. Commit the change and its event together. Audit failure rolls back the change. An approval preserves its mode and available scoring evidence. Rejection and reversal preserve optional notes. A retry of an applied action returns existing state without another event.
 
 Startup extends existing audit tables in one schema transaction, preserving import events and their IDs. Unique indexes prevent repeated approval and reversal events for a settlement.
+
+## Audit trail
+
+The import and review services call `append_event` on their existing SQLite connection. The writer requires a returned event ID before the caller can commit. A missing or failed event rolls back the associated financial mutation. A separately recorded failed import describes the rolled-back attempt. Repeated uploads each receive an event, including duplicate-only batches. Reconciliation runs, failed decisions and retries of applied decisions add no events.
+
+Each event records its UTC timestamp, actor and state transition. Import events reference immutable batch counts. Rejection events identify the payment and invoice directly. Approval and reversal events reference the original settlement ID, which resolves to immutable source IDs and an integer paise amount. Approval stores its mode and the available scoring evidence at decision time. Unsuggested manual approvals carry null evidence. Undo appends a reversal and a later approval receives its own settlement ID.
+
+`GET /api/v1/audit-events` reads the complete history and the highest committed event ID in one snapshot. It orders by UTC instant and then numeric event ID, both descending. Parsing timestamps preserves chronological order across older whole-second and newer fractional-second records. The Activity view shows local times with expandable UTC details, notes and saved scoring reasons. Database triggers prevent updates and deletes through ordinary SQL operations.
 
 ## Dashboard and browser workflow
 

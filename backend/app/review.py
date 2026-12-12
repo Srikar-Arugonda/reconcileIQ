@@ -1,12 +1,12 @@
 """Review snapshots and atomic decisions for the local reconciliation workflow."""
 
-import json
-from datetime import UTC, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Connection, Engine
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 
+from .audit import append_event, current_revision, utc_timestamp
 from .reconciliation.service import run_reconciliation
 
 
@@ -16,10 +16,6 @@ class ReviewError(Exception):
         self.status = status
         self.code = code
         self.revision = revision
-
-
-def current_revision(db: Connection) -> str:
-    return str(db.exec_driver_sql("SELECT coalesce(max(event_id), 0) FROM audit_events").scalar_one())
 
 
 def settlement_item(row) -> dict:
@@ -56,22 +52,6 @@ def records(engine: Engine, dataset: str) -> dict:
                 item["overdue"] = item["active_settlement_id"] is None and item["due_date"] < result["as_of"]
             result["items"].append(item)
         return result
-
-
-def audit(db: Connection, kind: str, timestamp: str, previous: str, state: str,
-          *, settlement_id=None, pair=(None, None), mode=None, note=None, evidence=None) -> str:
-    try:
-        event_id = db.exec_driver_sql("""
-            INSERT INTO audit_events (
-                occurred_at, actor, kind, previous_state, new_state, settlement_id,
-                transaction_id, invoice_id, mode, note, evidence
-            ) VALUES (?, 'local_user', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            RETURNING event_id
-        """, (timestamp, kind, previous, state, settlement_id, *pair, mode, note,
-              json.dumps(evidence) if evidence else None)).scalar_one()
-    except SQLAlchemyError as error:
-        raise ReviewError(500, "AUDIT_FAILED", "Could not record decision. Changes rolled back.") from error
-    return str(event_id)
 
 
 def decide(engine: Engine, transaction_id: str, invoice_id: str, revision: str,
@@ -116,10 +96,10 @@ def decide(engine: Engine, transaction_id: str, invoice_id: str, revision: str,
         if amounts.paid != amounts.invoiced:
             raise ReviewError(422, "AMOUNT_MISMATCH", "Amounts must match exactly.", current)
 
-        now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        now = utc_timestamp()
         if not mode:
             db.exec_driver_sql("INSERT INTO rejections (transaction_id, invoice_id) VALUES (?, ?)", pair)
-            event = audit(db, "reject", now, "eligible", "rejected", pair=pair, note=note)
+            event = append_event(db, "reject", now, "eligible", "rejected", pair=pair, note=note)
             return 201, dict(revision=event, **rejection)
 
         if rejected:
@@ -133,7 +113,7 @@ def decide(engine: Engine, transaction_id: str, invoice_id: str, revision: str,
             if getattr(error.orig, "sqlite_errorname", "") != "SQLITE_CONSTRAINT_UNIQUE":
                 raise ReviewError(500, "WRITE_FAILED", "Could not save settlement.", current) from error
             raise ReviewError(409, "ALREADY_SETTLED", "Refresh the payment and invoice.", current) from error
-        event = audit(db, "approve", now, "rejected" if rejected else "eligible", "active",
+        event = append_event(db, "approve", now, "rejected" if rejected else "eligible", "active",
                       settlement_id=settlement.settlement_id, mode=mode, evidence=candidate)
         return 201, dict(revision=event, settlement=settlement_item(settlement))
 
@@ -141,7 +121,7 @@ def decide(engine: Engine, transaction_id: str, invoice_id: str, revision: str,
 def reverse(engine: Engine, settlement_id: int, note: str | None) -> dict:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        now = utc_timestamp()
         row = db.exec_driver_sql("""
             UPDATE settlements SET reversed_at = ?
             WHERE settlement_id = ? AND reversed_at IS NULL RETURNING *
@@ -154,6 +134,6 @@ def reverse(engine: Engine, settlement_id: int, note: str | None) -> dict:
             if row is None:
                 raise ReviewError(404, "RECORD_NOT_FOUND", "Unknown settlement.", revision)
         else:
-            revision = audit(db, "reverse", now, "active", "reversed",
+            revision = append_event(db, "reverse", now, "active", "reversed",
                              settlement_id=settlement_id, note=note)
         return dict(revision=revision, settlement=settlement_item(row))

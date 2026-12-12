@@ -24,7 +24,7 @@ button:disabled, fieldset:disabled .btn { opacity: .53; cursor: default }
 svg { flex-shrink: 0 }
 header { background: white; border-bottom: 1px solid var(--line) }
 .wrap { width: min(1180px, 92%); margin: auto }
-.bar, nav, nav button, .brand, .local, .date, .actions, .btn, .row, .heading, .link, .notice, .attention, .attention button, h2, h3, .history li, .chart, .chart li {
+.bar, nav, nav button, .brand, .local, .date, .actions, .btn, .row, .heading, .link, .notice, .attention, .attention button, h2, h3, .history > li, .chart, .chart li {
   display: flex; align-items: center; gap: 10px;
 }
 .bar { min-height: 74px; justify-content: space-between }
@@ -95,9 +95,9 @@ p { color: var(--muted); line-height: 1.6 }
 .empty { min-height: 200px; gap: 12px }
 .empty svg { color: #8da1ae; height: 32px; width: 32px }
 .history { margin-top: 12px }
-.history li { padding: 15px 0; align-items: flex-start; overflow-wrap: anywhere }
-.history li + li, .payment, td { border-top: 1px solid var(--line) }
-.history li:last-child { padding-bottom: 0 }
+.history > li { padding: 15px 0; align-items: flex-start; overflow-wrap: anywhere }
+.history > li + li, .payment, td { border-top: 1px solid var(--line) }
+.history > li:last-child { padding-bottom: 0 }
 .history p, time, .history strong { font-size: 13px }
 time { font-size: 12px; text-align: right }
 .notice, .finding, .summary { padding: 14px 18px; border-radius: 10px; font-size: 13px; background: #e1f4ed; color: #095d4c; overflow-wrap: anywhere }
@@ -161,8 +161,8 @@ input[type=radio] { accent-color: var(--teal) }
   .metrics, .stack { gap: 12px }
   .metric h3 { flex-wrap: wrap; font-size: 12px }
   .chart { gap: 15px }
-  .history li { flex-wrap: wrap }
-  .history li div { width: 70% }
+  .history > li { flex-wrap: wrap }
+  .history > li div { width: 70% }
   .history time { margin-left: 44px }
   .btn { padding-inline: 10px }
   main { padding-top: 20px }

@@ -65,7 +65,8 @@ Use the [review endpoints](specs/04-api-contract.md#review-actions) in FastAPI's
 - `backend/app/csv_validation.py` validates rows. `backend/app/ingestion.py` classifies duplicates and commits the batch with its audit event.
 - `backend/app/reconciliation/` reads one database snapshot and scores candidates using the [F02 rules](specs/features/F02-reconciliation-engine.md).
 - `backend/app/review_routes.py` exposes record and decision endpoints. `backend/app/review.py` enforces eligibility and commits each decision with its audit event.
-- `backend/app/reporting.py` derives dashboard totals and reads activity history.
+- `backend/app/reporting.py` derives dashboard totals. `backend/app/audit.py` records import and decision events and serves the read-only history.
+- In **Activity**, expand **Event details** to inspect the original UTC timestamp, actor, state transition and available approval evidence.
 - `backend/tests/` uses temporary SQLite files for API and persistence tests.
 - `frontend/src/` contains React components and Tailwind styles. `frontend/vite.config.ts` configures the development server.
 - `specs/` contains requirements, architecture and feature acceptance criteria.

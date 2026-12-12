@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import Engine
 
+from ..audit import current_revision
 from .engine import reconcile
 from .models import Invoice, Payment, Settlement
 
@@ -27,7 +28,7 @@ def read_snapshot(engine: Engine) -> Snapshot:
     with engine.connect() as db:
         # SQLite's legacy driver does not start a snapshot for SELECT by default.
         db.exec_driver_sql("BEGIN")
-        revision = db.exec_driver_sql("SELECT coalesce(max(event_id), 0) FROM audit_events").scalar_one()
+        revision = current_revision(db)
         as_of = datetime.now(ZoneInfo("Asia/Kolkata")).date()
         invoices = [
             Invoice(row.invoice_id, row.customer_name, date.fromisoformat(row.invoice_date),
@@ -48,7 +49,7 @@ def read_snapshot(engine: Engine) -> Snapshot:
             for row in db.exec_driver_sql("SELECT transaction_id, invoice_id FROM rejections")
         )
 
-    return Snapshot(str(revision), as_of, invoices, payments, settlements, rejections)
+    return Snapshot(revision, as_of, invoices, payments, settlements, rejections)
 
 
 def run_reconciliation(engine: Engine) -> dict:

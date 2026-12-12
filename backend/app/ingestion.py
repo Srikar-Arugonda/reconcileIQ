@@ -1,11 +1,11 @@
 """Atomic CSV imports. Only validated dataset names enter SQL identifiers."""
 
-from datetime import UTC, datetime
 from itertools import batched
 
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
+from .audit import append_event, utc_timestamp
 from .csv_validation import Batch, Dataset, parse_csv
 
 
@@ -67,11 +67,8 @@ def write_attempt(db: Connection, dataset: Dataset, filename: str,
             [dict(row, import_id=import_id) for row in records],
         )
 
-    event = db.exec_driver_sql("""
-        INSERT INTO audit_events (occurred_at, actor, kind, import_id, new_state)
-        VALUES (?, 'local_user', 'import', ?, ?)
-    """, (datetime.now(UTC).isoformat().replace("+00:00", "Z"), import_id, outcome))
-    return dict(revision=str(event.lastrowid), import_id=str(import_id),
+    revision = append_event(db, "import", utc_timestamp(), None, outcome, import_id=import_id)
+    return dict(revision=revision, import_id=str(import_id),
                 dataset=dataset, filename=filename, outcome=outcome, counts=counts)
 
 

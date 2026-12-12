@@ -105,7 +105,7 @@ Each task lists its acceptance criteria, automated checks and a verification ste
 - **Automate** rejection across restart, fully rejected classification, competing alternatives, manual override, audit failure rollback, repeated undo and delayed reversal after reapproval.
 - **Verify** reject → rerun → manually approve → undo restores eligibility and original balances. The old settlement ID cannot reverse its replacement.
 
-### [ ] T10 — Expose truthful activity and import history
+### [x] T10 — Expose truthful activity and import history
 
 **Depends on** T09. [F06](features/F06-audit-trail.md) F06-AC01, F06-AC02, F06-AC03, F06-AC04, F06-AC05, F06-AC06, F06-AC07, F06-AC08 · [F05](features/F05-dashboard.md) F05-AC08.
 

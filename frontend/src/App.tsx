@@ -131,7 +131,7 @@ export default function App() {
           submit={(dataset, file) => importFiles([[dataset, file]])}/>}
         {page === 'Review' && <Review data={data} decide={decide}/>}
         {page === 'Invoices' && <Invoices data={data}/>}
-        {page === 'Activity' && <section className="panel"><h2>Activity history</h2><ActivityList events={data.events}/></section>}
+        {page === 'Activity' && <section className="panel"><h2>Activity history</h2><ActivityList events={data.events} detailed/></section>}
       </fieldset>}
     </main>
   </>

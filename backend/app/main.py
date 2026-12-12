@@ -9,11 +9,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
+from .audit import AuditWriteError, audit_events
 from .csv_validation import Dataset
 from .database import DEFAULT_DATABASE, check_database, create_database
 from .ingestion import ImportFailure, import_csv
 from .reconciliation.service import run_reconciliation
-from .reporting import audit_events, dashboard
+from .reporting import dashboard
 from .review import ReviewError
 from .review_routes import review_router
 from .schema import initialize_schema
@@ -55,6 +56,8 @@ def create_app(database_path: Path = DEFAULT_DATABASE) -> FastAPI:
 
     @app.exception_handler(SQLAlchemyError)
     async def database_error(request: Request, error: SQLAlchemyError):
+        if isinstance(error, AuditWriteError):
+            return request_error(500, "AUDIT_FAILED", "Could not record decision. Changes rolled back.")
         if isinstance(error, OperationalError) and "locked" in str(error.orig):
             return request_error(503, "DATABASE_BUSY", "Database busy. Refresh before retrying.")
         return request_error(503, "STORAGE_UNAVAILABLE", "Database unavailable. Refresh before retrying.")

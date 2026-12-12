@@ -80,6 +80,10 @@ type Batch = {
 
 export type Activity = {
   event_id: string
+  actor: string
+  settlement_id: string | null
+  previous_state: string | null
+  new_state: string
   occurred_at: string
   kind: 'import' | 'approve' | 'reject' | 'reverse'
   transaction_id: string | null
